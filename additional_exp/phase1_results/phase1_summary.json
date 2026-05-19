@@ -1,0 +1,272 @@
+{
+  "config": {
+    "seeds": [
+      42,
+      1337,
+      31415
+    ],
+    "optimizers": [
+      "muon_hsdp",
+      "dionplus_hsdp"
+    ],
+    "steps": 500,
+    "batch_size": 1024,
+    "device_batch_size": 8,
+    "model": "162M GPT",
+    "hardware": "4x RTX 3090 PCIe",
+    "note": "--no_compile + --no_wandb; SEED via env var"
+  },
+  "runs": {
+    "muon_hsdp_seed42": {
+      "log": "/home/gyuyeolkim/dion/additional_exp/phase1_results/muon_hsdp_seed42.log",
+      "final_val_loss": 3.8728,
+      "median_step_time_ms": 13497.650000000001,
+      "peak_mem_mib": 10968,
+      "val_loss_curve": [
+        [
+          0,
+          11.3345
+        ],
+        [
+          125,
+          5.0923
+        ],
+        [
+          250,
+          4.3817
+        ],
+        [
+          375,
+          4.0621
+        ],
+        [
+          500,
+          3.8728
+        ]
+      ],
+      "n_val_points": 5
+    },
+    "muon_hsdp_seed1337": {
+      "log": "/home/gyuyeolkim/dion/additional_exp/phase1_results/muon_hsdp_seed1337.log",
+      "final_val_loss": 3.8764,
+      "median_step_time_ms": 12413.16,
+      "peak_mem_mib": 10968,
+      "val_loss_curve": [
+        [
+          0,
+          11.2614
+        ],
+        [
+          125,
+          5.0978
+        ],
+        [
+          250,
+          4.3625
+        ],
+        [
+          375,
+          4.0594
+        ],
+        [
+          500,
+          3.8764
+        ]
+      ],
+      "n_val_points": 5
+    },
+    "muon_hsdp_seed31415": {
+      "log": "/home/gyuyeolkim/dion/additional_exp/phase1_results/muon_hsdp_seed31415.log",
+      "final_val_loss": 3.8757,
+      "median_step_time_ms": 12474.935,
+      "peak_mem_mib": 10968,
+      "val_loss_curve": [
+        [
+          0,
+          11.4348
+        ],
+        [
+          125,
+          5.0897
+        ],
+        [
+          250,
+          4.3753
+        ],
+        [
+          375,
+          4.0614
+        ],
+        [
+          500,
+          3.8757
+        ]
+      ],
+      "n_val_points": 5
+    },
+    "dionplus_hsdp_seed42": {
+      "log": "/home/gyuyeolkim/dion/additional_exp/phase1_results/dionplus_hsdp_seed42.log",
+      "final_val_loss": 3.891,
+      "median_step_time_ms": 11010.565,
+      "peak_mem_mib": 10777,
+      "val_loss_curve": [
+        [
+          0,
+          11.3345
+        ],
+        [
+          125,
+          5.1507
+        ],
+        [
+          250,
+          4.4277
+        ],
+        [
+          375,
+          4.094
+        ],
+        [
+          500,
+          3.891
+        ]
+      ],
+      "n_val_points": 5
+    },
+    "dionplus_hsdp_seed1337": {
+      "log": "/home/gyuyeolkim/dion/additional_exp/phase1_results/dionplus_hsdp_seed1337.log",
+      "final_val_loss": 3.8853,
+      "median_step_time_ms": 10921.46,
+      "peak_mem_mib": 10777,
+      "val_loss_curve": [
+        [
+          0,
+          11.2614
+        ],
+        [
+          125,
+          5.134
+        ],
+        [
+          250,
+          4.4027
+        ],
+        [
+          375,
+          4.0775
+        ],
+        [
+          500,
+          3.8853
+        ]
+      ],
+      "n_val_points": 5
+    },
+    "dionplus_hsdp_seed31415": {
+      "log": "/home/gyuyeolkim/dion/additional_exp/phase1_results/dionplus_hsdp_seed31415.log",
+      "final_val_loss": 3.8912,
+      "median_step_time_ms": 10914.925,
+      "peak_mem_mib": 10777,
+      "val_loss_curve": [
+        [
+          0,
+          11.4348
+        ],
+        [
+          125,
+          5.1197
+        ],
+        [
+          250,
+          4.3959
+        ],
+        [
+          375,
+          4.0833
+        ],
+        [
+          500,
+          3.8912
+        ]
+      ],
+      "n_val_points": 5
+    }
+  },
+  "tests": {
+    "val_loss": {
+      "label": "Delta_val_loss (DION+ minus Muon)",
+      "n_pairs": 3,
+      "a_values": [
+        3.891,
+        3.8853,
+        3.8912
+      ],
+      "b_values": [
+        3.8728,
+        3.8764,
+        3.8757
+      ],
+      "diffs": [
+        0.018200000000000216,
+        0.00890000000000013,
+        0.015499999999999847
+      ],
+      "mean_diff": 0.014200000000000065,
+      "std_diff": 0.004784349485562272,
+      "t_stat": 5.140745161217601,
+      "p_value": 0.03581900159005888,
+      "ci95_low": 0.002315017016721533,
+      "ci95_high": 0.026084982983278597
+    },
+    "step_time": {
+      "label": "Delta_step_time (Muon minus DION+, ms)",
+      "n_pairs": 3,
+      "a_values": [
+        13497.650000000001,
+        12413.16,
+        12474.935
+      ],
+      "b_values": [
+        11010.565,
+        10921.46,
+        10914.925
+      ],
+      "diffs": [
+        2487.085000000001,
+        1491.7000000000007,
+        1560.0100000000002
+      ],
+      "mean_diff": 1846.2650000000006,
+      "std_diff": 556.0164281071202,
+      "t_stat": 5.751313491082809,
+      "p_value": 0.02892658998979793,
+      "ci95_low": 465.0436225863871,
+      "ci95_high": 3227.486377413614
+    },
+    "peak_mem": {
+      "label": "Delta_peak_mem (Muon minus DION+, MiB)",
+      "n_pairs": 3,
+      "a_values": [
+        10968.0,
+        10968.0,
+        10968.0
+      ],
+      "b_values": [
+        10777.0,
+        10777.0,
+        10777.0
+      ],
+      "diffs": [
+        191.0,
+        191.0,
+        191.0
+      ],
+      "mean_diff": 191.0,
+      "std_diff": 0.0,
+      "t_stat": NaN,
+      "p_value": NaN,
+      "ci95_low": 191.0,
+      "ci95_high": 191.0
+    }
+  }
+}

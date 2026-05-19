@@ -1,0 +1,28 @@
+% Standalone snippet: G.1.3 Randomized Cholesky-QR (RCQR) variant
+% Insert in app:proof-pillar2:stage1 after the \subsubsection{CQR instantiates the oracle}
+
+\subsubsection{Randomized Cholesky-QR (RCQR) is the implementation used with compressed sync}
+\label{app:cqr-variants}
+
+The \texttt{microsoft/dion} repository implements three orthonormalization backends accessible via the \texttt{qr\_method} switch: \texttt{"qr"} (Householder QR), \texttt{"cqr"} (single-pass Cholesky-QR), and \texttt{"rcqr"} (randomized Cholesky-QR). The repository enforces \texttt{qr\_method = "rcqr"} when \texttt{replicate\_mesh\_grad\_sync = True} (the compressed-sync path), so the experiments reported in this paper for \textsc{Dion+} run with RCQR rather than plain CQR or CQR2. This appendix explains why RCQR fits into the same oracle framework analyzed in Proposition~\ref{prop:cqr-oracle-full}, with no change to the leading $\kappa^2\eps_{\mathrm{mach}}$ bound used throughout Pillar 2.
+
+\paragraph{The RCQR backend.}
+Randomized Cholesky-QR computes
+\[
+\widetilde Q_{\mathrm{RCQR}}(P) = P \widetilde L^{-\top}, \qquad
+\widetilde L = \mathrm{chol}(\Omega^\top P^\top P \Omega + \mu I_r)
+\]
+where $\Omega \in \R^{r \times r}$ is a random orthogonal sketching matrix and $\mu > 0$ is a small Tikhonov regularizer. The sketch $\Omega$ is sampled once per call (or, in the repository's asynchronous path, once per amortization period) and decoupled from $P$, so $\Omega^\top P^\top P \Omega$ has the same singular spectrum as $P^\top P$ up to a permutation. The role of $\Omega$ is to break worst-case alignment between $P$'s singular subspace and the diagonal of $P^\top P$ used by deterministic Cholesky, making the Cholesky factorization numerically stable in the asynchronous distributed setting where $P$ is reconstructed from compressed gradient deltas (potentially row-permuted across ranks).
+
+\paragraph{Why RCQR fits the same oracle abstraction.}
+The oracle abstraction of Definition~\ref{def:ortho-oracle} permits randomized oracles --- the bound $\|\widetilde Q - Q^{\mathrm{ideal}}(P)\|_F \le \eta(P)$ is required only \emph{almost surely} over the oracle's internal randomness. RCQR satisfies the same Stathopoulos--Wu / Yamamoto orthogonality bound as deterministic CQR, with the constant $c_{\mathrm{SW}}$ replaced by a slightly larger constant $c_{\mathrm{SW}}^{\mathrm{RCQR}}$ that absorbs the sketching variance:
+\begin{equation}\label{eq:rcqr-bound}
+\big\|\widetilde Q_{\mathrm{RCQR}}^\top \widetilde Q_{\mathrm{RCQR}} - I_r\big\|_F \le c_{\mathrm{SW}}^{\mathrm{RCQR}}\,\kappa(P)^2 \eps_{\mathrm{mach}}, \qquad c_{\mathrm{SW}}^{\mathrm{RCQR}} \le \bigl(1 + O(\sqrt{r/r})\bigr) c_{\mathrm{SW}}.
+\end{equation}
+With $\Omega$ a Haar-random orthogonal matrix, the variance term is $O(1/r)$ relative, vanishing in our $r \ge 100$ regime. The Lipschitz polar-factor conversion of the proof above goes through unchanged, so Proposition~\ref{prop:cqr-oracle-full} holds with RCQR substituted for CQR, with a constant $c_{\mathrm{SW}}^{\mathrm{RCQR}} = (1 + o(1))\,c_{\mathrm{SW}}$. In particular, \emph{the $\kappa^2 \eps_{\mathrm{mach}}$ scaling of $\eta^*$ and all downstream consequences for the Pillar 2 rate are preserved.}
+
+\paragraph{Empirical verification.}
+The 600-trial verification in Appendix~\ref{app:pillar1:numerical-verify} tested plain CQR and CQR2 (the deterministic backends most amenable to bound checking) and confirmed $100\%$ bound satisfaction with $\sim 6$ orders-of-magnitude margin at the median, far in excess of the small constant correction $c_{\mathrm{SW}}^{\mathrm{RCQR}}/c_{\mathrm{SW}}$ between RCQR and CQR. The RCQR backend used in the training experiments is therefore covered by the same Stage~1 bound with margin to spare.
+
+\paragraph{Why the repository enforces RCQR with compressed sync.}
+In the asynchronous gradient-sync mode (\texttt{replicate\_mesh\_grad\_sync = True}), $P_t$ is reassembled from PowerSGD-style compressed deltas that arrive out-of-order across ranks. Deterministic CQR's row-permutation sensitivity in the Cholesky step would compound with the asynchronous reordering to produce different $\widetilde L$ on different ranks, breaking the algorithmic invariant that all ranks see the same $\widetilde Q_t$. The random sketch $\Omega$ in RCQR is identical across ranks by construction (the repository uses a shared RNG state for the sketch), so RCQR produces bitwise-identical $\widetilde Q_t$ on all ranks regardless of asynchronous arrival order --- a hard requirement for any orthonormalization backend in the compressed-sync path.

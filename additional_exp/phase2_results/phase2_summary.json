@@ -1,0 +1,140 @@
+{
+  "config": {
+    "n_samples_per_dim": 100,
+    "dtype": "float32",
+    "device": "cuda",
+    "test_dims": [
+      [
+        "square_768",
+        768,
+        768
+      ],
+      [
+        "mlp_3072x768",
+        3072,
+        768
+      ],
+      [
+        "mlp_768x3072",
+        768,
+        3072
+      ]
+    ],
+    "momentum_kinds": [
+      "lowrank+noise",
+      "power_law"
+    ],
+    "measurement": "||Q_CQR(P) - Q_polar_FP64(P)||_F where P = M @ V_warm",
+    "note": "v3 isolates CQR step from V_t update FP32 floor"
+  },
+  "summary": [
+    {
+      "dim_name": "square_768",
+      "m": 768,
+      "n": 768,
+      "momentum_kind": "lowrank+noise",
+      "n_samples": 100,
+      "d_cqr1_median": 0.00041506117850076407,
+      "d_cqr1_max": 0.021663567051291466,
+      "d_cqr2_median": 0.00041490110743325204,
+      "d_cqr2_max": 0.0004294765822123736,
+      "d_polar_median": 0.004038072191178799,
+      "kappa_median": 2373.292236328125,
+      "kappa_max": 211339.5,
+      "cqr1_bound_pct": 100.0,
+      "cqr2_bound_pct": 0.0
+    },
+    {
+      "dim_name": "square_768",
+      "m": 768,
+      "n": 768,
+      "momentum_kind": "power_law",
+      "n_samples": 100,
+      "d_cqr1_median": 0.0004721834702650085,
+      "d_cqr1_max": 0.0005251417169347405,
+      "d_cqr2_median": 0.0004721705918200314,
+      "d_cqr2_max": 0.0005251298425719142,
+      "d_polar_median": 0.0040521936025470495,
+      "kappa_median": 767.7007141113281,
+      "kappa_max": 767.809814453125,
+      "cqr1_bound_pct": 100.0,
+      "cqr2_bound_pct": 0.0
+    },
+    {
+      "dim_name": "mlp_3072x768",
+      "m": 3072,
+      "n": 768,
+      "momentum_kind": "lowrank+noise",
+      "n_samples": 100,
+      "d_cqr1_median": 0.00040876302227843553,
+      "d_cqr1_max": 0.00042465300066396594,
+      "d_cqr2_median": 0.000408776817494072,
+      "d_cqr2_max": 0.0004246558528393507,
+      "d_polar_median": 2.72229508482269e-05,
+      "kappa_median": 25.751291275024414,
+      "kappa_max": 26.055715560913086,
+      "cqr1_bound_pct": 100.0,
+      "cqr2_bound_pct": 0.0
+    },
+    {
+      "dim_name": "mlp_3072x768",
+      "m": 3072,
+      "n": 768,
+      "momentum_kind": "power_law",
+      "n_samples": 100,
+      "d_cqr1_median": 0.0004117200296605006,
+      "d_cqr1_max": 0.0004244270676281303,
+      "d_cqr2_median": 0.00041169919131789356,
+      "d_cqr2_max": 0.0004244147858116776,
+      "d_polar_median": 2.4334879526577424e-05,
+      "kappa_median": 767.9685974121094,
+      "kappa_max": 767.9902954101562,
+      "cqr1_bound_pct": 100.0,
+      "cqr2_bound_pct": 0.0
+    },
+    {
+      "dim_name": "mlp_768x3072",
+      "m": 768,
+      "n": 3072,
+      "momentum_kind": "lowrank+noise",
+      "n_samples": 100,
+      "d_cqr1_median": 0.00015349016757681966,
+      "d_cqr1_max": 0.00016569141007494181,
+      "d_cqr2_median": 0.00015347974112955853,
+      "d_cqr2_max": 0.00016569931176491082,
+      "d_polar_median": 0.00420652749016881,
+      "kappa_median": 17.093934059143066,
+      "kappa_max": 17.50080108642578,
+      "cqr1_bound_pct": 100.0,
+      "cqr2_bound_pct": 0.0
+    },
+    {
+      "dim_name": "mlp_768x3072",
+      "m": 768,
+      "n": 3072,
+      "momentum_kind": "power_law",
+      "n_samples": 100,
+      "d_cqr1_median": 0.0001792081238818355,
+      "d_cqr1_max": 0.0001844481739681214,
+      "d_cqr2_median": 0.00017918277444550768,
+      "d_cqr2_max": 0.0001844100042944774,
+      "d_polar_median": 0.0040510911494493484,
+      "kappa_median": 767.6146850585938,
+      "kappa_max": 767.7495727539062,
+      "cqr1_bound_pct": 100.0,
+      "cqr2_bound_pct": 0.0
+    }
+  ],
+  "aggregated": {
+    "n_total": 600,
+    "d_cqr1_median": 0.00040941833867691457,
+    "d_cqr1_max": 0.021663567051291466,
+    "d_cqr2_median": 0.00040933456330094486,
+    "d_cqr2_max": 0.0005251298425719142,
+    "d_polar_median": 0.0040166936814785,
+    "kappa_median": 767.6859436035156,
+    "kappa_max": 211339.5,
+    "cqr1_bound_satisfaction_pct": 100.0,
+    "cqr2_bound_satisfaction_pct": 0.0
+  }
+}

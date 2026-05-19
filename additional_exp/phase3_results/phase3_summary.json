@@ -1,0 +1,49 @@
+{
+  "config": {
+    "T": 500,
+    "n_replicas": 5,
+    "backend": "rcqr",
+    "mu": 0.95,
+    "dtype": "float32",
+    "device": "cuda",
+    "output_dir": "/home/gyuyeolkim/dion/additional_exp/phase3_results"
+  },
+  "n_total_ss_measurements": 6750,
+  "kappa_P": {
+    "median": 473.3232421875,
+    "mean": 223218379.54033142,
+    "max": 1039536226304.0,
+    "p95": 158703170.39999977,
+    "p99": 1025608735.3600024
+  },
+  "rho_DM_dion": {
+    "median": 0.9999419993006784,
+    "mean": 0.9998845022913994,
+    "min": 0.9994923169201907,
+    "p5": 0.9995962119057666
+  },
+  "rho_DM_muon_floor": {
+    "median": 1.0000071179333223,
+    "distance_from_1": 7.1179333223092556e-06
+  },
+  "by_shape": {
+    "square_768": {
+      "kappa_median": 27785180.0,
+      "kappa_max": 1039536226304.0,
+      "rho_dion_median": 1.0000017302885613,
+      "rho_dion_min": 0.9999832583911201
+    },
+    "mlp_3072x768": {
+      "kappa_median": 473.3232421875,
+      "kappa_max": 598.37744140625,
+      "rho_dion_median": 0.9997015897961659,
+      "rho_dion_min": 0.9994923169201907
+    },
+    "mlp_768x3072": {
+      "kappa_median": 210.97666931152344,
+      "kappa_max": 293.5129089355469,
+      "rho_dion_median": 0.9999419993006784,
+      "rho_dion_min": 0.9998670702998347
+    }
+  }
+}

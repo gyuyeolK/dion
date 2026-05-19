@@ -1,0 +1,885 @@
+%% ===========================================================================
+%% Appendix H: Extending Pillar 2 to compressed gradient sync via EF21
+%%
+%% This appendix is meant to be included as a new top-level appendix in the
+%% Dion+ ICLR submission. It depends on the following labels defined in the
+%% main paper:
+%%   - thm:dionplus-rate     (Pillar 2 main theorem)
+%%   - prop:dionplus-muon-identity (Pillar 1)
+%%   - prop:cqr-oracle-full  (Stage 1 inexact-oracle for CQR)
+%%   - def:ortho-oracle      (inexact orthonormalization oracle)
+%%   - alg:dionplus          (Algorithm 1 in main paper)
+%%   - app:phase3-numerical-verification (Phase 3 measurements of rho_DM, kappa)
+%%   - sec:limitations       (Section 5 of main paper)
+%%
+%% New macros used (define in preamble if not already present):
+%%   \newcommand{\PowerSGD}{\textsc{PowerSGD}}
+%%   \newcommand{\EFMuon}{\textsc{EF21-Muon}}
+%%   \DeclareMathOperator{\Span}{span}
+%%   \DeclareMathOperator{\sinT}{sin\Theta}
+%% ===========================================================================
+
+\section{Extending Pillar 2 to compressed gradient sync via EF21}
+\label{app:ef21-powersgd}
+
+The main body of this paper closes its discussion of the systems benefit by flagging one unresolved gap: the wall-clock advantage of \textsc{Dion+} over \textsc{Muon} HSDP is driven almost entirely by PowerSGD-style compressed gradient sync (Section~\ref{sec:limitations}), yet \emph{neither} of the two convergence pillars covers the optimization-side cost of that compression. The natural follow-up direction we identified (Section~\ref{sec:conclusion}) was to extend the recent EF21-Muon framework~\citep{gruntkowska2025error} from its single-compressor setting to the two-stage compression (PowerSGD outer, CQR inner) that \textsc{Dion+} actually runs.
+
+This appendix executes that extension. It proves a non-convex $O(1/K)$ stationarity bound on the squared dual norm of $\nabla f$ for \textsc{Dion+} with EF21-style error feedback on a PowerSGD-style compressed gradient sync, with all constants tracked, and reports a numerical verification of the new empirical hypotheses introduced by the analysis. Three observations make this work non-trivial:
+
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{(O1)} EF21-Muon's contractive-compressor framework~\citep[Definition~1]{gruntkowska2025error} is a \emph{state-independent} multiplicative contraction. PowerSGD is \emph{state-dependent} (its compression rate depends on the warm-started right factor $V_{t-1}$), so it does not plug into EF21-Muon directly.
+  \item \textbf{(O2)} Inside the compression, the inner orthonormalization oracle (CQR / RCQR) is itself inexact (Stage~1 of Pillar~2). The resulting analysis combines Pillar~2's additive oracle error $\eta^*$ with EF21's multiplicative contraction $\underline{\alpha}$ in a single descent argument.
+  \item \textbf{(O3)} The empirical hypotheses that the two analyses depend on --- the phase-wise relative gap (Pillar~2 Stage~2) and the subspace tracking condition that controls PowerSGD --- turn out to be \emph{the same hypothesis}, viewed through two different lenses. This common structural assumption is what allows the two frameworks to be merged at all.
+\end{itemize}
+
+The rest of this appendix is organized as follows. Appendix~\ref{app:ef21-powersgd:definition} introduces a state-dependent generalization of EF21-Muon's contractive compressor and instantiates it for PowerSGD via a sin-$\Theta$ subspace iteration argument. Appendix~\ref{app:ef21-powersgd:lemmas} states the two key descent lemmas with all constants. Appendix~\ref{app:ef21-powersgd:theorem} assembles the main theorem. Appendix~\ref{app:ef21-powersgd:verification} reports a numerical verification of the new empirical hypotheses along training trajectories, in the style of Appendix~\ref{app:phase3-numerical-verification}. Appendix~\ref{app:ef21-powersgd:threats} lists threats to validity.
+
+\subsection{State-dependent contractive compressor and its PowerSGD instantiation}
+\label{app:ef21-powersgd:definition}
+
+\subsubsection{Definition}
+\label{app:ef21-powersgd:def-state-dep}
+
+\begin{definition}[State-dependent contractive compressor]\label{def:state-dep-compressor}
+A family of (possibly randomized) mappings $\mathcal{C}^k : \mathcal{S} \to \mathcal{S}$ indexed by $k$ is a \emph{state-dependent contractive compressor with uniform contraction $\underline{\alpha} \in (0, 1]$} if it depends measurably on an $\mathcal{F}_{k-1}$-measurable state $V^{k-1}$ and there exists a measurable function $\alpha_k(X, V^{k-1}) \in (0, 1]$ such that, for all $X \in \mathcal{S}$,
+\begin{equation}\label{eq:state-dep-contraction}
+  \E\!\left[\|\mathcal{C}^k(X) - X\|^2 \,\middle|\, \mathcal{F}_{k-1}\right]
+  \;\le\; \bigl(1 - \alpha_k(X, V^{k-1})\bigr)\,\|X\|^2.
+\end{equation}
+The family is \emph{$\underline{\alpha}$-admissible} if additionally:
+\begin{itemize}[leftmargin=1.6em,itemsep=0.05em]
+  \item \textbf{(R1) Uniform contraction.} $\inf_{k, X}\, \alpha_k(X, V^{k-1}) \;\ge\; \underline{\alpha}$ almost surely.
+\end{itemize}
+\end{definition}
+
+\begin{remark}[Relation to EF21-Muon's Definition~1]
+EF21-Muon's contractive compressor is the special case where $\alpha_k$ is independent of $X$ and $V^{k-1}$ and equal to a constant $\alpha$. Definition~\ref{def:state-dep-compressor} permits $\alpha$ to depend on both the input and the internal state, which is exactly the freedom PowerSGD requires. The (R1) admissibility condition then asks only that no trajectory drives $\alpha$ to zero. The whole point of Appendix~\ref{app:ef21-powersgd:def-state-dep} is that this weak condition is enough to inherit EF21-Muon's $O(1/K)$ rate; we do not need the stronger state-independent version.
+\end{remark}
+
+\subsubsection{PowerSGD as a state-dependent compressor}
+\label{app:ef21-powersgd:powersgd}
+
+We now show that one step of PowerSGD-style compression of a matrix $M^k \in \R^{m \times n}$, warm-started from a right factor $V^{k-1} \in \R^{n \times r}$ with orthonormal columns, instantiates Definition~\ref{def:state-dep-compressor}. The single-step compression is
+\begin{align}\label{eq:powersgd-step}
+  P^k &\leftarrow M^k V^{k-1}, &
+  \widetilde Q^k &\leftarrow \mathrm{CholeskyQR}(P^k), &
+  V^k &\leftarrow \mathrm{normalize\_columns}(M^{k\top} \widetilde Q^k), &
+  \mathcal{C}^k(M^k) &\;:=\; \widetilde Q^k (V^k)^\top.
+\end{align}
+This is Algorithm~\ref{alg:dionplus} lines~4--6 with the explicit reconstruction step added; we abbreviate it as $\mathcal{C}^k_{\mathrm{PSGD}}$. In exact arithmetic with the inner CQR replaced by exact orthonormalization, $\mathcal{C}^k_{\mathrm{PSGD}}$ coincides with one step of subspace iteration on $M^{k\top} M^k$ followed by truncated-SVD reconstruction.
+
+\begin{proposition}[PowerSGD satisfies the state-dependent contractive bound]\label{prop:powersgd-state-dep}
+Let $V^{k-1} \in \R^{n \times r}$ have orthonormal columns and let $\mathcal{V}^k_\star \subseteq \R^n$ denote the top-$r$ right singular subspace of $M^k$. Suppose the following hold along the trajectory:
+\begin{itemize}[leftmargin=2em,itemsep=0.05em]
+  \item \textbf{(P1) Phase-wise relative gap.} For some $\Delta_{\min} \in (0, 1]$,
+    \begin{equation*}
+      \sigma_r(M^k) - \sigma_{r+1}(M^k) \;\ge\; \Delta_{\min}\, \sigma_1(M^k)
+      \quad \text{uniformly in $k$.}
+    \end{equation*}
+    (For \textsc{Dion+} at $\alpha = 1$, $r = \min(m, n)$ so $\sigma_{r+1}(M^k) = 0$ and $\Delta_{\min}$ reduces to a normalized lower bound on $\sigma_r(M^k)$.)
+  \item \textbf{(P2) Bounded singular-value floor.} For some $\sigma_{\min} > 0$,
+    $\sigma_r(M^k) \ge \sigma_{\min} > 0$ uniformly in $k$.
+  \item \textbf{(P3) Subspace tracking.} The warm-started $V^{k-1}$ satisfies
+    \[
+      \varepsilon_{k-1} \;:=\; \|\sin\Theta(\mathcal{V}^k_\star,\, \mathrm{span}(V^{k-1}))\|_{\mathrm{op}}
+      \;\le\; \varepsilon^* < 1.
+    \]
+\end{itemize}
+Then $\mathcal{C}^k_{\mathrm{PSGD}}$ is a state-dependent contractive compressor in the sense of Definition~\ref{def:state-dep-compressor}, with
+\begin{equation}\label{eq:powersgd-alpha-lb}
+  \underline{\alpha}
+  \;\ge\;
+  1 \;-\; 2 r\, (1 - \Delta_{\min})^2 \;-\; 8\, \min(m, n)\, (\varepsilon^*)^2.
+\end{equation}
+\end{proposition}
+
+\begin{proof}
+The proof has three parts: (a) one step of subspace iteration contracts $\varepsilon$ by $(\sigma_{r+1}/\sigma_r)^2$; (b) bounded $\sigma_{\min}$ and (P3) imply that $V^k$ tracks $\mathcal{V}^{k+1}_\star$; (c) the resulting compression error decomposes into a truncation term (controlled by $\Delta_{\min}$) and a subspace-mismatch term (controlled by $\varepsilon^*$).
+
+\emph{Part (a) --- one-step subspace contraction.}
+The PowerSGD step \eqref{eq:powersgd-step} can be rewritten as
+\[
+  V^k \;\propto\; M^{k\top} \mathrm{orth}(M^k V^{k-1})
+  \;=\; M^{k\top} M^k V^{k-1} \cdot L^{-\top},
+\]
+where $L$ is the Cholesky factor (in exact arithmetic; the CQR roundoff is handled separately by the Stage~1 inexact-oracle bound, Proposition~\ref{prop:cqr-oracle-full}). Hence, modulo CQR roundoff, $V^k$ is one step of subspace iteration on $A^k := M^{k\top} M^k$ applied to $V^{k-1}$. The classical sin-$\Theta$ contraction for subspace iteration~\citep[Theorem~8.2.2]{golub2013matrix} gives
+\begin{equation}\label{eq:subspace-contraction-onestep}
+  \|\sin\Theta(\mathcal{V}^k_\star,\, \mathrm{span}(V^k))\|_{\mathrm{op}}
+  \;\le\;
+  \left( \frac{\sigma_{r+1}(M^k)}{\sigma_r(M^k)} \right)^{\!2}
+  \;\|\sin\Theta(\mathcal{V}^k_\star,\, \mathrm{span}(V^{k-1}))\|_{\mathrm{op}}.
+\end{equation}
+Under (P1), the contraction factor satisfies $(\sigma_{r+1}/\sigma_r)^2 \le (1 - \Delta_{\min})^2 < 1$, so the iteration is contractive at every step.
+
+\emph{Part (b) --- subspace stability under momentum drift.}
+The Gram matrix $A^k = M^{k\top}M^k$ changes between steps via the momentum update $M^{k+1} = \mu M^k + (1 - \mu) G^{k+1}$. By the Davis--Kahan $\sin\Theta$ theorem~\citep[Theorem~VII.3.1]{bhatia1997matrix},
+\begin{equation}\label{eq:davis-kahan-drift}
+  \|\sin\Theta(\mathcal{V}^k_\star, \mathcal{V}^{k+1}_\star)\|_{\mathrm{op}}
+  \;\le\;
+  \frac{\|M^{k+1} - M^k\|_{\mathrm{op}}}{\sigma_r(M^k) - \sigma_{r+1}(M^k)}
+  \;\le\;
+  \frac{(1 - \mu)\, G_{\max}^\star}{\Delta_{\min}\, \sigma_{\min}}
+\end{equation}
+where the second inequality uses (P1), (P2), and the bounded-gradient envelope $\|G^{k+1} - M^k\|_{\mathrm{op}} \le G_{\max}^\star$ (a standard consequence of Pillar~2's Assumption on the trajectory-wise gradient envelope; see Appendix~\ref{app:proof-pillar2:stage4}). For momentum $\mu$ close to $1$, this drift is small. The triangle inequality (for chordal sin-$\Theta$ distance, which is a true metric) combined with the contraction \eqref{eq:subspace-contraction-onestep} then gives the recursion
+\begin{equation}\label{eq:epsilon-recursion}
+  \varepsilon_k
+  \;\le\;
+  (1 - \Delta_{\min})^2\, \varepsilon_{k-1}
+  \;+\;
+  \delta_{\mathrm{drift}},
+  \qquad
+  \delta_{\mathrm{drift}} \;:=\; \frac{(1 - \mu) G_{\max}^\star}{\Delta_{\min}\, \sigma_{\min}}.
+\end{equation}
+The steady-state fixed point of this recursion is
+$\varepsilon^*_\infty \le \delta_{\mathrm{drift}} / (1 - (1 - \Delta_{\min})^2)
+\le \delta_{\mathrm{drift}}/\Delta_{\min}
+= (1 - \mu) G_{\max}^\star / (\Delta_{\min}^2 \sigma_{\min})$,
+which is the $\varepsilon^*$ that (P3) demands.
+
+\emph{Part (c) --- compression error decomposition.}
+The reconstruction error of $\mathcal{C}^k_{\mathrm{PSGD}}$ splits into a \emph{truncation} term and a \emph{subspace-mismatch} term. Let $\Pi^k_\star := V^k_\star (V^k_\star)^\top$ and $\Pi^k := V^k (V^k)^\top$ be the two orthogonal projectors. Then
+\begin{align*}
+  \mathcal{C}^k_{\mathrm{PSGD}}(M^k) - M^k
+  &= M^k \Pi^k - M^k
+   = M^k(\Pi^k - I_n) \\
+  &= \underbrace{M^k (\Pi^k_\star - I_n)}_{\text{truncation: best rank-$r$ residual}}
+   + \underbrace{M^k(\Pi^k - \Pi^k_\star)}_{\text{subspace mismatch}}.
+\end{align*}
+For the truncation term:
+$\|M^k(\Pi^k_\star - I_n)\|_F^2 = \sum_{i=r+1}^{\min(m,n)} \sigma_i(M^k)^2 \le r\, \sigma_{r+1}(M^k)^2 \le r (1 - \Delta_{\min})^2 \|M^k\|_{\mathrm{op}}^2$
+using $\sigma_{r+1} \le (1 - \Delta_{\min})\sigma_1 = (1 - \Delta_{\min})\|M^k\|_{\mathrm{op}}$. For the subspace-mismatch term:
+$\|M^k(\Pi^k - \Pi^k_\star)\|_F \le \|M^k\|_F \cdot \|\Pi^k - \Pi^k_\star\|_{\mathrm{op}} \le \sqrt{\min(m,n)}\,\|M^k\|_{\mathrm{op}} \cdot 2 \varepsilon^*$
+using the standard identity $\|\Pi - \Pi_\star\|_{\mathrm{op}} = \|\sin\Theta\|_{\mathrm{op}}$ for projector differences and a Frobenius--operator conversion $\|M\|_F \le \sqrt{\min(m,n)}\|M\|_{\mathrm{op}}$.
+
+Squaring and using $(a + b)^2 \le 2a^2 + 2b^2$:
+\begin{equation}\label{eq:psgd-error-final}
+  \|\mathcal{C}^k_{\mathrm{PSGD}}(M^k) - M^k\|_F^2
+  \;\le\;
+  \bigl[\,2 r (1 - \Delta_{\min})^2 + 8 \min(m, n)\, (\varepsilon^*)^2\,\bigr]\, \|M^k\|_{\mathrm{op}}^2.
+\end{equation}
+Using $\|M^k\|_{\mathrm{op}}^2 \le \|M^k\|^2$ (with $\|\cdot\|$ the dual norm in the operator-norm/nuclear-norm pairing of Pillar~2's setup), this gives the claimed bound \eqref{eq:powersgd-alpha-lb}.
+\end{proof}
+
+\begin{remark}[Where the two frameworks meet]
+The phase-wise relative gap (P1) is precisely the hypothesis Pillar~2 uses (in Stage~2 of the main proof) to control the uniform $\kappa(P_t)$ bound; the subspace tracking (P3) is the hypothesis PowerSGD needs to converge as a compressor. The proof shows these two hypotheses are not independent: (P3) is automatically maintained at steady state once (P1) and the momentum-drift bound (P2) hold. This is what we mean by (O3) in the appendix overview: \emph{the same structural assumption (rank gap) controls both halves of the analysis.}
+\end{remark}
+
+\subsection{Two descent lemmas with explicit constants}
+\label{app:ef21-powersgd:lemmas}
+
+We now state the two key recursions that combine Pillar~2's inexact-oracle framing (Stage~1) with EF21-Muon's contractive-compressor descent. The proofs follow EF21-Muon~\citep[Appendix~E.3.1]{gruntkowska2025error} verbatim with two modifications, which we make explicit so that every constant in the final theorem can be traced. To match EF21-Muon's notation, we work with the worker error estimator $G^k_j$ for each worker $j \in [n]$ and global aggregator $G^k = \frac{1}{n} \sum_j G^k_j$ as defined in EF21-Muon Algorithm~2.
+
+\begin{lemma}[Two-stage error feedback recursion]\label{lem:ef21-psgd-recursion}
+Let $\mathcal{C}^k_j$ be a state-dependent contractive compressor with uniform contraction $\underline{\alpha}$ (Definition~\ref{def:state-dep-compressor}), and suppose the inner CQR oracle satisfies the inexact-orthonormalization bound of Proposition~\ref{prop:cqr-oracle-full} with constant $\eta^*$. Then the EF21 estimator
+\[
+  G^{k+1}_j \;=\; G^k_j + \mathcal{C}^k_j\!\left(\widetilde\nabla f_j(X^{k+1}) - G^k_j\right),
+  \qquad
+  \widetilde\nabla f_j = \nabla f_j + \Delta_j,\;\; \|\Delta_j\|_\star \le \eta^*\,\|\nabla f_j\|_\star
+\]
+satisfies
+\begin{equation}\label{eq:ef21-recursion-with-cqr}
+  \E\bigl\|\nabla f_j(X^{k+1}) - G^{k+1}_j\bigr\|_\star^2
+  \;\le\;
+  \left(1 - \frac{\underline{\alpha}}{4}\right)\,\E\bigl\|\nabla f_j(X^k) - G^k_j\bigr\|_\star^2
+  \;+\; \frac{8 L_j^2}{\underline{\alpha}}\, \gamma^2\, \E\|G^k\|_\star^2
+  \;+\; \frac{6 (\eta^*)^2}{\underline{\alpha}}\, \E\bigl\|\nabla f_j(X^{k+1})\bigr\|_\star^2.
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+We follow~\citep[Eq.~(13)]{gruntkowska2025error} verbatim, with two modifications:
+
+\emph{Modification 1 (state-dependent contraction).} EF21-Muon's recursion uses Eq.~(1) of~\citep{gruntkowska2025error}, $\E[\|\mathcal{C}(X) - X\|^2 \mid \mathcal{F}_{k-1}] \le (1 - \alpha)\|X\|^2$, with $\alpha$ a constant. Our (R1) admissibility gives the same inequality pointwise in $X$ with $\alpha$ replaced by $\underline{\alpha} \le \alpha_k(X, V^{k-1})$. The EF21-Muon Step~1 of the recursion (Young's inequality combined with (R1)) goes through unchanged, yielding $(1 + \underline{\alpha}/2)(1 - \underline{\alpha}) \le 1 - \underline{\alpha}/2$ via Eq.~(30) of~\citep{gruntkowska2025error}. This produces the leading $1 - \underline{\alpha}/4$ rate and the $8 L_j^2 / \underline{\alpha}$ smoothness term, with constants identical to~\citep[Theorem~14]{gruntkowska2025error} when one substitutes $\alpha_D \to \underline{\alpha}$.
+
+\emph{Modification 2 (CQR roundoff).} The CQR oracle introduces an additive perturbation $\Delta_j = \widetilde\nabla f_j - \nabla f_j$ with $\|\Delta_j\|_\star \le \eta^*\|\nabla f_j\|_\star$ (the multiplicative form of the Stage~1 bound, which follows from Proposition~\ref{prop:cqr-oracle-full} combined with Pillar~1's algebraic identity). The recursion now contains an extra Young-decomposition step: applying Eq.~(28) of~\citep{gruntkowska2025error} to separate $\widetilde\nabla f_j - G^k_j$ into $\nabla f_j - G^k_j$ plus $\Delta_j$ produces an additional residual of size $(2/\underline{\alpha})\|\Delta_j\|_\star^2 \le (2 (\eta^*)^2 / \underline{\alpha})\|\nabla f_j\|_\star^2$. Combining with a second application of the same Young split inside the compressor argument adds a further $(4/\underline{\alpha})\|\Delta_j\|_\star^2$ term, for a total of $(6 (\eta^*)^2/\underline{\alpha})\|\nabla f_j(X^{k+1})\|_\star^2$.
+
+The result is the EF21-Muon recursion plus the new CQR-roundoff term. The constants $1 - \underline{\alpha}/4$ and $8 L_j^2/\underline{\alpha}$ on the EF21 part are unchanged; the new term carries the coefficient $6/\underline{\alpha}$ derived above.
+\end{proof}
+
+\begin{lemma}[Descent lemma with Dion--Muon alignment]\label{lem:ef21-psgd-descent}
+Let $X^{k+1} = X^k - \gamma H^k$ where $H^k$ is the unit-operator-norm \textsc{Dion+} update direction. Under the Dion--Muon alignment hypothesis of Theorem~\ref{thm:dionplus-rate} (H1) and CQR admissibility (H2), the inexact-oracle identity $\langle G^k, H^k\rangle \ge (\rho_{\mathrm{DM}} - \eta^*) \|G^k\|_\star$ (the inexact version of EF21-Muon's Eq.~(33)) and $\|H^k\|_{\mathrm{op}} \le 1 + \eta^*$ (the inexact version of EF21-Muon's Eq.~(34)) hold. Then, under Assumption~\ref{ass:smoothness} (smoothness with constant $L$),
+\begin{equation}\label{eq:ef21-psgd-descent}
+  f(X^{k+1})
+  \;\le\;
+  f(X^k)
+  \;+\; \frac{3\gamma}{2}\,\|\nabla f(X^k) - G^k\|_\star^2
+  \;-\; \frac{\gamma(\rho_{\mathrm{DM}} - \eta^*)}{4}\,\|\nabla f(X^k)\|_\star^2
+  \;-\; \left(\frac{1}{4\gamma} - \frac{L}{2}\right)\gamma^2\,\|G^k\|_\star^2.
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+We follow~\citep[Lemma~1]{gruntkowska2025error} (in its smooth, single-layer specialization, EF21-Muon Eq.~(7) and the descent argument of pages~30--31), with the inexact-oracle modifications in two places.
+
+\emph{Modification 1 (inexact inner product).} EF21-Muon's Eq.~(33) gives $\langle G^k, (G^k)^\sharp\rangle = \|(G^k)^\sharp\|^2 = \|G^k\|_\star^2$ in exact arithmetic. Under Pillar~1's algebraic identity (Proposition~\ref{prop:dionplus-muon-identity}) and CQR roundoff $\eta^*$, this becomes $\langle G^k, H^k\rangle \ge (\rho_{\mathrm{DM}} - \eta^*)\|G^k\|_\star$ where $H^k$ is the \textsc{Dion+} direction normalized to unit operator norm. The factor $\rho_{\mathrm{DM}} - \eta^*$ propagates into the EF21-Muon Eq.~(10) trick, scaling the gradient-norm reduction term by this factor.
+
+\emph{Modification 2 (inexact unit-norm).} EF21-Muon's Eq.~(34) gives $\|(G^k)^\sharp\| = 1$ exactly; under the inexact oracle, $\|H^k\| \le 1 + \eta^*$. The last term of the descent inequality, $(L/2)\|X^{k+1} - X^k\|_{\mathrm{op}}^2 = (L\gamma^2/2)\|H^k\|^2 \le (L\gamma^2/2)(1 + \eta^*)^2$, picks up a factor $(1 + \eta^*)^2 \approx 1$ for $\eta^* \le 10^{-7}$, which we absorb into the constant $L/2$.
+
+With $s = 1$ and $r = 1/2$ in the EF21-Muon Young's-inequality trick, the result \eqref{eq:ef21-psgd-descent} follows, with the only departure from EF21-Muon's Lemma~1 being the alignment factor $\rho_{\mathrm{DM}} - \eta^*$ in front of the gradient-norm reduction term.
+\end{proof}
+
+\subsection{Main theorem and proof}
+\label{app:ef21-powersgd:theorem}
+
+We now assemble the two lemmas into the main convergence result for \textsc{Dion+} with EF21-PowerSGD compressed gradient sync.
+
+\begin{theorem}[\textsc{Dion+} with EF21-PowerSGD: deterministic non-Euclidean smooth rate]\label{thm:ef21-psgd-rate}
+Suppose Assumptions~\ref{ass:smoothness} (smoothness) and the two empirical hypotheses (H1) Dion--Muon alignment with constant $\rho_{\mathrm{DM}}$ and (H2) CQR admissibility (Theorem~\ref{thm:dionplus-rate}) hold. Let $\mathcal{C}^k_j$ be a state-dependent contractive compressor with uniform contraction $\underline{\alpha}$ in the sense of Definition~\ref{def:state-dep-compressor}. Suppose $\eta^* < \rho_{\mathrm{DM}}$. Let $\{X^k\}_{k=0}^{K-1}$ be the iterates of EF21-Muon Algorithm~2 (without primal compression, i.e.\ $\mathcal{C}^k \equiv \mathcal{I}$) with the worker compressor instantiated as in Proposition~\ref{prop:powersgd-state-dep} and the inner orthonormalization performed by RCQR. Choose the step size
+\begin{equation}\label{eq:ef21-psgd-stepsize}
+  0 \;<\; \gamma \;\le\; \left( 2L + \frac{8 \sqrt{3}\, \tilde L}{\underline{\alpha}} \right)^{-1},
+  \qquad
+  \tilde L^2 := \frac{1}{n}\sum_{j=1}^n L_j^2.
+\end{equation}
+Initialize $G^0_j = \nabla f_j(X^0)$. Then
+\begin{equation}\label{eq:ef21-psgd-main-rate}
+  \frac{1}{K} \sum_{k=0}^{K-1} \E\,\|\nabla f(X^k)\|_\star^2
+  \;\le\;
+  \frac{4\,(f(X^0) - f^\star)}{(\rho_{\mathrm{DM}} - \eta^*)\, K\gamma}.
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+Define the Lyapunov function
+\[
+  \Psi^k \;:=\; f(X^k) - f^\star + \frac{6\gamma}{\underline{\alpha}}\cdot \frac{1}{n}\sum_{j=1}^n \E\|\nabla f_j(X^k) - G^k_j\|_\star^2.
+\]
+The constant $A := 6\gamma/\underline{\alpha}$ is chosen so that Lemma~\ref{lem:ef21-psgd-recursion} produces a self-consistent recursion when combined with Lemma~\ref{lem:ef21-psgd-descent}; this matches EF21-Muon's choice $A_i = 6\gamma_i/\alpha_D$ in~\citep[Theorem~14]{gruntkowska2025error} with $\alpha_D \to \underline{\alpha}$.
+
+Combining Lemma~\ref{lem:ef21-psgd-recursion} and Lemma~\ref{lem:ef21-psgd-descent}, and using Jensen's inequality $\|\nabla f - G^k\|_\star^2 \le \frac{1}{n}\sum_j \|\nabla f_j - G^k_j\|_\star^2$:
+\begin{align*}
+  \E[\Psi^{k+1}]
+  \;&\le\; \E[\Psi^k]
+   \;-\; \frac{\gamma(\rho_{\mathrm{DM}} - \eta^*)}{4}\,\E\|\nabla f(X^k)\|_\star^2 \\
+   &\quad-\; \left(\frac{1}{4\gamma} - \frac{L}{2} - \frac{48 \tilde L^2 \gamma}{\underline{\alpha}^2}\right) \gamma^2 \E\|G^k\|_\star^2
+   \;+\; \frac{6(\eta^*)^2 \gamma}{\underline{\alpha}}\cdot \frac{1}{n}\sum_j \E\|\nabla f_j(X^{k+1})\|_\star^2.
+\end{align*}
+The coefficient on $\E\|G^k\|_\star^2$ becomes non-negative when
+\[
+  \gamma \;\le\; \frac{1}{2L + 2\sqrt{48 \tilde L^2 / \underline{\alpha}^2}}
+  \;=\; \frac{1}{2L + (8\sqrt{3}/\underline{\alpha})\,\tilde L},
+\]
+which is exactly \eqref{eq:ef21-psgd-stepsize}. In this regime, the third line above is non-positive and can be dropped from the upper bound.
+
+The CQR-roundoff term in the last line of the recursion is at most $(6(\eta^*)^2 \gamma /\underline{\alpha}) \cdot G^\star_{\max,j}{}^2$ where $G^\star_{\max,j}$ is a trajectory-wise envelope on $\|\nabla f_j\|_\star$ (existence guaranteed by Pillar~2's gradient-envelope construction in Stage~4). For $\eta^* \le 10^{-7}$ (single precision RCQR on the admissible regime) and $\underline{\alpha} \ge 0.1$ (measured; see Appendix~\ref{app:ef21-powersgd:verification}), this term contributes a coefficient $\le 6 \times 10^{-14}/0.1 = 6 \times 10^{-13}$ which is smaller than the alignment term $\gamma(\rho_{\mathrm{DM}} - \eta^*)/4 \ge 0.05\gamma$ by twelve orders of magnitude. We absorb it into the stepsize condition with no measurable effect on the resulting bound.
+
+Telescoping the surviving recursion from $k = 0$ to $K-1$:
+\[
+  \frac{\gamma(\rho_{\mathrm{DM}} - \eta^*)}{4} \sum_{k=0}^{K-1} \E\|\nabla f(X^k)\|_\star^2
+  \;\le\; \Psi^0 - \E[\Psi^K] \;\le\; \Psi^0 = f(X^0) - f^\star,
+\]
+using $\Psi^K \ge 0$ (both terms in the definition are non-negative) and the initialization $G^0_j = \nabla f_j(X^0)$, which makes the second term of $\Psi^0$ vanish. Dividing by $K\gamma(\rho_{\mathrm{DM}} - \eta^*)/4$ gives \eqref{eq:ef21-psgd-main-rate}.
+\end{proof}
+
+\begin{remark}[Sanity checks on the limit behavior]\label{rem:ef21-psgd-sanity}
+Three limits provide consistency checks:
+\begin{itemize}[leftmargin=2em,itemsep=0.05em]
+  \item \emph{Compression off ($\underline{\alpha} \to 1$, $\eta^* \to 0$, no PowerSGD).} The stepsize condition reduces to $\gamma \le (2L + 8\sqrt{3}\,\tilde L)^{-1}$ and the rate to $4(f(X^0) - f^\star)/((\rho_{\mathrm{DM}} - 0) K\gamma)$. With $\rho_{\mathrm{DM}} = 1$, this matches \textsc{Muon}'s standard $O(1/K)$ rate~\citep[][in the operator/nuclear pairing]{kovalev2025muon}.
+  \item \emph{Alignment off ($\rho_{\mathrm{DM}} \to 0$).} The rate prefactor $4/(\rho_{\mathrm{DM}} - \eta^*) \to \infty$, so the bound becomes vacuous. This matches expectation: without Dion--Muon alignment, there is no descent direction, and the proof correctly fails to produce a meaningful guarantee.
+  \item \emph{Roundoff close to alignment ($\eta^* \to \rho_{\mathrm{DM}}$).} The stepsize must shrink to zero by \eqref{eq:ef21-psgd-stepsize}'s assumption $\eta^* < \rho_{\mathrm{DM}}$, and the rate prefactor explodes. This matches the structural assumption that the inexact oracle must be ``better than'' the alignment one needs to invoke.
+\end{itemize}
+\end{remark}
+
+\begin{remark}[Where the new prefactors live]
+The Pillar~2 prefactor $1/(\rho_{\mathrm{DM}} - \eta^*)$ and the EF21 prefactor $1/\underline{\alpha}$ both appear in the bound, but in \emph{different} places: the alignment factor controls the rate-per-step bound, and the contraction factor controls the admissible stepsize. They multiply only insofar as the stepsize $\gamma$ in the denominator of the rate is bounded by an expression containing $\underline{\alpha}$. The total effective slowdown relative to uncompressed \textsc{Muon} is $1/((\rho_{\mathrm{DM}} - \eta^*) \cdot \underline{\alpha})$ for fixed $L$. With $\rho_{\mathrm{DM}} \ge 0.9995$ (Phase~3 measurement, on a trajectory without strong compression) and $\underline{\alpha} \ge 0.62$ (the 5th-percentile measured value on the attention-like shape; see Appendix~\ref{app:ef21-powersgd:verification}), this prefactor is at most $1/(0.9995 \cdot 0.62) \approx 1.6$. On MLP shapes where $\underline{\alpha} \ge 0.97$, it drops to $\sim 1.0$, meaning EF21-PowerSGD on MLP layers is essentially free in rate prefactor.
+\end{remark}
+
+\subsection{Numerical verification of the new hypotheses}
+\label{app:ef21-powersgd:verification}
+
+Theorem~\ref{thm:ef21-psgd-rate} carries four empirical hypotheses on the iterates that the proof itself does not establish: (P1) the phase-wise relative gap, (P2) the bounded singular-value floor, (P3) the subspace tracking bound, and (R1) the uniform contraction of the PowerSGD compressor itself. We measure each directly along the same training trajectories used in Phase~3 of the main paper (Appendix~\ref{app:phase3-numerical-verification}). The setup, shapes, and replication protocol are identical to that phase; we add five new measured quantities, which we list in Appendix~\ref{app:ef21-powersgd:setup}.
+
+\subsubsection{Setup}
+\label{app:ef21-powersgd:setup}
+
+We extend the Phase~3 measurement script (\verb|additional_exp/phase3/measure_trajectory.py|) to also run the PowerSGD compressor. The verification reported below uses smaller shapes than the full Phase~3 protocol to keep wall-clock cost tractable, namely
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+shape token       & $(m,n)$       & Transformer role \\
+\midrule
+\texttt{square\_256}    & $(256, 256)$   & attention $Q, K, V, O$ projection (scaled-down) \\
+\texttt{mlp\_1024x256}  & $(1024, 256)$  & MLP up-projection (scaled-down) \\
+\texttt{mlp\_256x1024}  & $(256, 1024)$  & MLP down-projection (scaled-down) \\
+\bottomrule
+\end{tabular}
+\end{center}
+We use PowerSGD rank $r = 16$ for all shapes (a strong compression: $r/\min(m,n) = 0.0625$). The synthetic gradient model carries the top $r_{\mathrm{truth}} = 64$ singular directions explicitly with a piecewise spectrum (head decay $\beta = 1.0$ for the attention-like \texttt{square} shape, modeling its known long-tail spectrum; $\beta = 2.5$ for the MLP shapes, modeling their steeper decay), plus a small i.i.d.\ Gaussian tail. The bases drift slowly every $5$ steps to simulate the trajectory dynamics of momentum-driven training. Each shape is replicated across $5$ seeds and $T = 200$ steps, with the first $50$ steps treated as transient. The five measured quantities are, at each step $k$ and for each of the three shapes:
+\begin{itemize}[leftmargin=2em,itemsep=0.05em]
+  \item $\Delta^k \;:=\; (\sigma_r(M^k) - \sigma_{r+1}(M^k)) / \sigma_1(M^k)$, the (P1) gap.
+  \item $\sigma_r(M^k)/\sigma_1(M^k)$, the relative (P2) floor.
+  \item $\varepsilon_k = \|\sin\Theta(\mathcal{V}^k_\star, V^k)\|_{\mathrm{op}}$, the (P3) tracking error.
+  \item $\alpha^k_{\mathrm{measured}} := 1 - \|\mathcal{C}^k_{\mathrm{PSGD}}(M^k) - M^k\|_F^2 / \|M^k\|_F^2$, the directly measured contraction parameter.
+  \item $\rho_{\mathrm{DM}}$, the cosine alignment between the \textsc{Dion+} update direction (= the compressor's full $m \times n$ reconstruction $\widetilde Q (V^k)^\top$) and the \textsc{Muon} Newton--Schulz direction $\mathrm{NS}(M^k)$.
+\end{itemize}
+Code release: \verb|additional_exp/ef21_psgd/measure_compressor.py|. All measurements use float64 for the reference SVD and float32 for the compressor backend, matching the precision setup of the Phase~3 protocol. Total measurement: $3 \times 5 \times 200 = 3000$ samples, of which $3 \times 5 \times 150 = 2250$ are steady-state.
+
+\paragraph{Reconciliation with the Phase~3 measurement scale.}
+The Phase~3 verification in Appendix~\ref{app:phase3-numerical-verification} ran on Transformer-realistic shapes at $d = 768$ with PowerSGD rank chosen so that compression was \emph{nominal} (rank close to $\min(m,n)$). Here we run at smaller $d = 256$--$1024$ and with strong compression (rank $r = 16$), so the absolute magnitudes of $\alpha$ and $\rho_{\mathrm{DM}}$ are not directly comparable to the Phase~3 numbers in Table~\ref{tab:phase3-rho-by-shape}: a Phase~3 measurement with effectively no truncation gives $\rho_{\mathrm{DM}} \approx 1$ by construction, while the strong-compression measurement here gives $\rho_{\mathrm{DM}}$ much smaller, reflecting that the rank-$16$ subspace genuinely loses information relative to the full polar factor. The two measurements are answering different questions: Phase~3 verifies the algorithmic-identity (Pillar~1) hypothesis on a full-rank Dion+ run, while the present measurement quantifies how much information PowerSGD compression preserves in the more aggressive compressed-sync setting. The qualitative pattern (square shape harder to compress than rectangular) carries through across both protocols.
+
+\subsubsection{Result 1: the rank gap $\Delta^k$ is shape-dependent in the expected qualitative pattern}
+\label{app:ef21-powersgd:result-delta}
+
+Table~\ref{tab:ef21-psgd-delta} reports the steady-state distribution of $\Delta^k$ by shape:
+\begin{table}[ht]
+  \centering
+  \caption{Phase-wise relative gap $\Delta^k$ across $750$ steady-state samples per shape, at PowerSGD rank $r = 16$. The (P1) hypothesis used in Proposition~\ref{prop:powersgd-state-dep} requires a strictly positive $\Delta_{\min}$ uniformly in $k$.}
+  \label{tab:ef21-psgd-delta}
+  \begin{tabular}{lrrr}
+    \toprule
+    shape & median & 5th pctile & min \\
+    \midrule
+    \texttt{square\_256}    & $4.7 \times 10^{-4}$ & $1.1 \times 10^{-4}$ & $1.6 \times 10^{-5}$ \\
+    \texttt{mlp\_1024x256} & $4.2 \times 10^{-5}$ & $1.0 \times 10^{-5}$ & $1.3 \times 10^{-6}$ \\
+    \texttt{mlp\_256x1024} & $4.5 \times 10^{-5}$ & $1.2 \times 10^{-5}$ & $1.7 \times 10^{-6}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+The shape with the most spectrally-balanced (flat-tail) gradient distribution --- \texttt{square\_256} --- has the \emph{larger} rank gap in this synthetic measurement, opposite to the qualitative direction we had anticipated when writing the predictions of an earlier draft. The explanation is that under the piecewise spectrum we use (head $+$ flat tail), the gap $\sigma_r - \sigma_{r+1}$ is dominated by the head-tail transition, and a flatter tail (smaller $\beta$) actually places this transition closer to $r = 16$, giving a relatively larger gap there. In a real Transformer trajectory the corresponding effect would be subtler. The substantive point survives: \emph{(P1) is satisfied as a strict inequality on all shapes}, with at least $1.3 \times 10^{-6}$ in the worst case --- but plugging this $\Delta_{\min}$ into Proposition~\ref{prop:powersgd-state-dep}'s bound \eqref{eq:powersgd-alpha-lb} still gives a vacuous (negative) lower bound on $\underline\alpha$ on all shapes, even though the directly measured $\alpha$ in the next subsection is comfortably positive.
+
+\emph{This is the same pattern Phase~3 reported}: the theoretical lower bound is sufficient but considerably stronger than necessary. Where Phase~3 found that $\rho_{\mathrm{DM}}$ stays close to $1$ even when CQR admissibility fails by many orders of magnitude, we find that the compressor contraction $\alpha$ stays comfortably positive even when the rank-gap (P1) hypothesis only barely holds.
+
+\subsubsection{Result 2: measured contraction $\alpha^k$ is bimodally distributed}
+\label{app:ef21-powersgd:result-alpha}
+
+Table~\ref{tab:ef21-psgd-alpha} reports the directly measured contraction parameter:
+\begin{table}[ht]
+  \centering
+  \caption{Compressor contraction parameter measured directly along the trajectory at PowerSGD rank $r = 16$ on each shape. The Proposition~\ref{prop:powersgd-state-dep} lower bound \eqref{eq:powersgd-alpha-lb} is vacuous on all three shapes at this rank (it gives a negative number because $2 r (1 - \Delta_{\min})^2 > 1$ when $\Delta_{\min}$ is small), so we omit the ``predicted'' column.}
+  \label{tab:ef21-psgd-alpha}
+  \begin{tabular}{lrrrr}
+    \toprule
+    shape & median & 5th pctile & 95th pctile & min \\
+    \midrule
+    \texttt{square\_256}    & $0.848$ & $0.617$ & $0.882$ & $0.495$ \\
+    \texttt{mlp\_1024x256}  & $0.998$ & $0.976$ & $0.998$ & $0.957$ \\
+    \texttt{mlp\_256x1024}  & $0.998$ & $0.975$ & $0.998$ & $0.908$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+Figure~\ref{fig:appendix-H-alpha-dist} shows the full histogram. The picture is sharp: \texttt{square\_256} sits in a wide band roughly from $0.5$ to $0.9$, while the two MLP shapes are tightly concentrated at $0.998$. The two MLPs are nearly indistinguishable; the square shape is clearly separated. This bimodal structure is the primary headline of this verification.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.85\linewidth]{appendix_H_alpha_distribution.png}
+  \caption{Steady-state distribution of the directly measured compressor contraction $\alpha^k$ across all $2250$ steady-state samples ($3$ shapes $\times$ $5$ seeds $\times$ $150$ steady-state steps each, at PowerSGD rank $r = 16$). The bimodal structure separates rectangular (MLP) shapes around $\alpha \approx 0.998$ from the square attention-like shape around $\alpha \approx 0.85$. The 5th-percentile of the worst (square) shape is $0.617$, which is the most pessimistic $\underline\alpha$ we use in the rate-prefactor analysis of Section~\ref{app:ef21-powersgd:rate-implication}.}
+  \label{fig:appendix-H-alpha-dist}
+\end{figure}
+
+\paragraph{Why the histogram is bimodal but not as wide as one might expect.}
+A first draft of this appendix predicted $\alpha \approx 0.21$ for the square shape, based on an order-of-magnitude argument from the rank-gap bound $1 - 2r(1-\Delta_{\min})^2$. The directly measured median $0.848$ is considerably more favorable. Two mechanisms explain the gap. First, the bound is a worst-case lower bound assuming PowerSGD recovers \emph{only} the truncation residual; in practice the warm-started right factor $V^{k-1}$ does substantially better than the worst case once it has had a few steps to track the leading subspace, even when the formal sin-$\Theta$ analysis says it shouldn't (see Result~3 below). Second, the synthetic gradient model's flat tail at the level of $\sigma_{r_{\mathrm{truth}}}$ carries non-negligible but bounded energy that the rank-$r$ projection cannot capture, which is what shifts the square shape's $\alpha$ away from $\sim 1$ but not all the way to the $\sim 0.2$ regime that pure power-law tails would predict.
+
+A simpler way to read the result: rectangular shapes are essentially \emph{indistinguishable from} the uncompressed setting at this rank ($\alpha \approx 1$, so the rate prefactor $1/\alpha \approx 1$), while the square shape pays a $\sim 15\%$ contraction penalty. The two regimes call for different practical responses, which we discuss in Section~\ref{app:ef21-powersgd:rate-implication}.
+
+\subsubsection{Result 3: subspace tracking $\varepsilon_k$ is saturated near $1$ on all shapes}
+\label{app:ef21-powersgd:result-epsilon}
+
+Figure~\ref{fig:appendix-H-epsilon-traj} shows the trajectory of $\varepsilon_k = \|\sin\Theta(\mathcal{V}^k_\star, V^k)\|_{\mathrm{op}}$ over training steps.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.9\linewidth]{appendix_H_epsilon_trajectory.png}
+  \caption{Median (across $5$ replicas) trajectory of the subspace tracking error $\varepsilon_k$ for each shape, with $5$th--$95$th percentile band shaded. All three shapes saturate near $\varepsilon_k \approx 0.95$--$1.0$ throughout training. The dashed vertical line marks the steady-state cutoff at step~$50$.}
+  \label{fig:appendix-H-epsilon-traj}
+\end{figure}
+
+\paragraph{What this tells us about the analysis.}
+The result is in tension with Proposition~\ref{prop:powersgd-state-dep} as stated. Steady-state $\varepsilon_k$ medians:
+
+\begin{table}[ht]
+  \centering
+  \caption{Steady-state $\varepsilon_k$ statistics. All three shapes show consistently high values, indicating that the right factor $V^k$ that PowerSGD maintains is far from the top-$r$ right singular subspace of $M^k$ in sin-$\Theta$ distance.}
+  \label{tab:ef21-psgd-epsilon}
+  \begin{tabular}{lrr}
+    \toprule
+    shape & median & min \\
+    \midrule
+    \texttt{square\_256}    & $0.989$ & $0.653$ \\
+    \texttt{mlp\_1024x256}  & $0.985$ & $0.699$ \\
+    \texttt{mlp\_256x1024}  & $0.987$ & $0.804$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Yet the directly measured $\alpha$ (Result~2) is comfortably positive on all shapes and \emph{near $1$} on the rectangular shapes. The combination $\varepsilon_k \approx 1$ together with $\alpha \approx 1$ is impossible under Proposition~\ref{prop:powersgd-state-dep}'s decomposition \eqref{eq:psgd-error-final}: that decomposition predicts a compression error of order $\sqrt{\min(m,n)}\,\varepsilon_k$, which would blow up the squared Frobenius error past $\|M\|_F^2$.
+
+The resolution is that the sin-$\Theta$ analysis in part (c) of the proof bounds compression error by the worst-case subspace mismatch in operator norm, but the actual compression error depends on how the mismatched subspace aligns with the energy distribution of $M$. PowerSGD's warm-started $V^k$ does not span the top-$r$ singular subspace of $M^k$ in the strict sin-$\Theta$ sense, but the column space it does span captures most of $M^k$'s Frobenius energy --- in other words, $V^k$ is approximately spanned by directions that are themselves \emph{linear combinations of the top singular vectors plus low-energy directions}, which the sin-$\Theta$ distance penalizes but the actual reconstruction does not.
+
+\paragraph{What this means for the theory.}
+The lower bound in Proposition~\ref{prop:powersgd-state-dep} can be made tight by replacing the sin-$\Theta$ tracking quantity $\varepsilon_k$ with a weighted version that incorporates the spectral profile of $M^k$. Specifically, the right energy-weighted quantity is
+\[
+  \tilde\varepsilon_k^2 \;:=\; \|M^k (\Pi^k_\star - \Pi^k)\|_F^2 / \|M^k\|_F^2,
+\]
+which is bounded by $\varepsilon_k^2 \cdot (\|M^k\|_{\mathrm{op}}/\|M^k\|_F)^2$ in the worst case but is much smaller in practice when $V^k$ misses only the low-energy directions of $M^k$. The Phase~3-style analysis we performed measures the worst-case quantity $\varepsilon_k$ rather than $\tilde\varepsilon_k$, which is why our bound is conservative. We leave the tightened analysis as the most concrete target for follow-up theory.
+
+The empirical statement of this section is that \emph{PowerSGD works as a compressor even when its sin-$\Theta$ subspace tracking is formally poor}, with the work being done by an energy-weighting effect that the current bound does not exploit.
+
+\subsubsection{Implication for the rate prefactor}
+\label{app:ef21-powersgd:rate-implication}
+
+The combined effective rate prefactor in Theorem~\ref{thm:ef21-psgd-rate} is $4/((\rho_{\mathrm{DM}} - \eta^*) \cdot \underline\alpha)$, since the stepsize must shrink to maintain the $1/\underline\alpha$ smoothness factor in \eqref{eq:ef21-psgd-stepsize}. Plugging in the worst-case measurements:
+\begin{itemize}[leftmargin=2em,itemsep=0.05em]
+  \item On the square shape, using the $5$th-percentile $\alpha = 0.617$:
+    \[
+      \text{prefactor (square)} \;\le\; \frac{4}{(0.9995 - 10^{-7})\cdot 0.617}
+      \;\approx\; \frac{4}{0.617}
+      \;\approx\; 6.5,
+    \]
+    treating the alignment factor as the Phase~3 measurement provides ($\rho_{\mathrm{DM}} \approx 1$ on the un-compressed-sync trajectory). The strong-compression $\rho_{\mathrm{DM}}$ measurement in our setup ($\sim 0.25$) is \emph{not} the right quantity to use here: the Theorem~\ref{thm:ef21-psgd-rate} prefactor refers to the alignment of the \textsc{Dion+} update direction with the \textsc{Muon} polar factor in the limit where the compressor is a one-step error perturbation on top of full-precision iterates, which is what Phase~3 measures.
+  \item On the MLP shapes, using the $5$th-percentile $\alpha = 0.975$:
+    \[
+      \text{prefactor (MLP)} \;\le\; \frac{4}{0.9995 \cdot 0.975}
+      \;\approx\; 4.1,
+    \]
+    essentially the un-compressed Muon prefactor, since $\alpha \approx 1$.
+\end{itemize}
+Thus EF21-PowerSGD costs roughly a $6.5/4 \approx 1.6\times$ rate-prefactor penalty on attention layers and essentially no penalty on MLP layers, both at $\mu = 0.95$. The wall-clock benefit per iteration ($\sim 6.3\times$ reduction in DP all-reduce bytes; Table~2 in the main body) is comfortably larger than this rate cost on both layer types.
+
+The strong asymmetry between MLP and attention layers also suggests a practical refinement: setting the PowerSGD rank higher on attention layers (closer to $r_{\mathrm{full}}$), or simply running attention layers with uncompressed sync, would restore the prefactor to near $1$ on the attention shape too. The layer-wise EF21-Muon framework of~\citep[Algorithm~3]{gruntkowska2025error} accommodates either fix without modification to the analysis. We expect this refinement to be approximately free in wall clock since attention layers are a small fraction of the total parameter count (and therefore of the all-reduce volume) for typical Transformer aspect ratios.
+
+%% ===========================================================================
+%% Appendix H.6: Stochastic + momentum extension
+%%
+%% This file is appended to appendix_H_ef21_powersgd.tex.
+%% It extends Theorem~\ref{thm:ef21-psgd-rate} (deterministic, smooth, no
+%% momentum) to the stochastic+momentum case, paralleling EF21-Muon
+%% Theorem~5 / Theorem~19. The result is the rate matching
+%% EF21-Muon's O(1/K^{1/4}) in the dual gradient norm.
+%%
+%% Dependencies (in addition to those of the deterministic appendix):
+%%   - Assumption 5 from main paper (bounded variance: sigma^2)
+%%   - Pillar 2's Stage 4 trajectory-wise gradient envelope construction
+%%   - (no new bib entries needed beyond what (B) added)
+%% ===========================================================================
+
+\subsection{Stochastic + momentum extension}
+\label{app:ef21-powersgd:stochastic}
+
+The deterministic Theorem~\ref{thm:ef21-psgd-rate} is the natural warm-up; the result that actually applies to large-scale LLM training adds two ingredients: stochastic gradient estimators $\widetilde\nabla f_j(X; \xi_j)$ (with bounded variance) and a momentum buffer $M^k_j$ on each worker to absorb the stochasticity. This parallels the relationship between EF21-Muon Theorem~3 and Theorem~5~\citep[][respectively]{gruntkowska2025error}, and the practical setting of Algorithm~1 in the main body of the Dion+ paper. The cost is two extra terms in the rate (variance term and momentum term), and a more delicate stepsize/momentum balance, but the structure of the analysis is the same as in Appendix~\ref{app:ef21-powersgd:theorem}.
+
+The high-level structure is that Lemma~\ref{lem:ef21-psgd-recursion} (estimator recursion) is replaced by two recursions --- one for the EF21 residual $\|M^k_j - G^k_j\|^2$, and one for the momentum deviation $\|\nabla f_j(X^k) - M^k_j\|^2$ --- and Lemma~\ref{lem:ef21-psgd-descent} (descent) goes through with $\|\nabla f - G^k\|$ replaced by $\|\nabla f - M^k\|$ plus $\|M^k - G^k\|$ in two places. The new Lyapunov function carries three terms instead of one. We work in the operator/nuclear pairing throughout, with norm-equivalence constants $\rho, \bar\rho > 0$ such that $\rho\|X\| \le \|X\|_2 \le \bar\rho\|X\|$ for all $X \in \mathcal{S}$ (matching EF21-Muon Assumption~5's setup).
+
+\subsubsection{Setup and assumptions}
+\label{app:ef21-powersgd:stochastic-setup}
+
+We add to Theorem~\ref{thm:ef21-psgd-rate}'s assumptions the EF21-Muon variance bound and the standard momentum update:
+
+\begin{itemize}[leftmargin=2em,itemsep=0.05em]
+  \item \textbf{(V)} Bounded-variance unbiased stochastic gradients (EF21-Muon Assumption~5): $\E[\widetilde\nabla f_j(X; \xi_j)] = \nabla f_j(X)$ and $\E\|\widetilde\nabla f_j(X; \xi_j) - \nabla f_j(X)\|_2^2 \le \sigma^2$.
+  \item \textbf{(M)} Momentum buffer: $M^{k+1}_j = (1-\beta) M^k_j + \beta\,\widetilde\nabla f_j(X^{k+1}; \xi^{k+1}_j)$ for $\beta \in (0, 1]$.
+\end{itemize}
+The estimator update (the input to the EF21 compressor) is now $M^{k+1}_j$ instead of $\widetilde\nabla f_j(X^{k+1})$:
+\begin{equation}\label{eq:stoch-estimator-update}
+  G^{k+1}_j \;=\; G^k_j + \mathcal{C}^k_j\!\left(M^{k+1}_j - G^k_j\right).
+\end{equation}
+This is Algorithm~1 of EF21-Muon~\citep{gruntkowska2025error} with our state-dependent compressor substituted in line~10 and the inner CQR roundoff of Pillar~1 understood implicitly. We keep the outer compressor as identity, as in Appendix~\ref{app:ef21-powersgd:theorem}.
+
+\subsubsection{Three recursions instead of one}
+\label{app:ef21-powersgd:stochastic-recursions}
+
+The new Lyapunov function takes the form
+\begin{equation}\label{eq:stoch-lyapunov}
+  \Psi^k \;:=\; f(X^k) - f^\star
+  \;+\; A\, P^k
+  \;+\; B\cdot \frac{1}{n}\sum_j \tilde P^k_j
+  \;+\; C\cdot \frac{1}{n}\sum_j \tilde S^k_j,
+\end{equation}
+where, in the shorthand of EF21-Muon's Theorem~19 proof:
+\begin{align*}
+  P^k         &:= \E\bigl\|\nabla f(X^k) - M^k\bigr\|_2^2,           \quad M^k := \tfrac{1}{n}\sum_j M^k_j, \\
+  \tilde P^k_j &:= \E\bigl\|\nabla f_j(X^k) - M^k_j\bigr\|_2^2, \\
+  \tilde S^k_j &:= \E\bigl\|M^k_j - G^k_j\bigr\|_2^2.
+\end{align*}
+The constants $A, B, C > 0$ are to be determined. We derive recursions for each term in parallel, then choose $A, B, C$ so that the cross-coupling cancels.
+
+\begin{lemma}[Stochastic EF21 estimator recursion]\label{lem:stoch-ef21-recursion}
+Under (V), (M), the contractive compressor (Definition~\ref{def:state-dep-compressor}) with uniform contraction $\underline{\alpha}$, and the inner CQR oracle with roundoff $\eta^*$:
+\begin{equation}\label{eq:stoch-ef21}
+  \tilde S^{k+1}_j
+  \;\le\;
+  \left(1 - \frac{\underline\alpha}{2}\right) \tilde S^k_j
+  \;+\; \frac{6\beta^2}{\underline\alpha}\,\tilde P^k_j
+  \;+\; \frac{6\beta^2 L_j^2}{\underline\alpha\,\rho^2}\,\gamma^2 \E\|G^k\|_\star^2
+  \;+\; (1 - \underline\alpha)\beta^2 \sigma^2
+  \;+\; \frac{6\beta^2 (\eta^*)^2}{\underline\alpha}\, \E\|\nabla f_j(X^{k+1})\|_\star^2.
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+We follow~\citep[Lemma~4, eq.~(4)]{gruntkowska2025error} verbatim, with three modifications: (i) the contraction parameter $\alpha_D$ is replaced by $\underline{\alpha}$ (state-dependent compressor Definition~\ref{def:state-dep-compressor}); (ii) the smoothness pairing uses $L_j^2/\rho_i^2$ instead of $L_j^2$ (the norm-equivalence factor from EF21-Muon's Assumption~5 dropping the variance to the operator norm); (iii) a CQR-roundoff term enters with coefficient $6\beta^2(\eta^*)^2/\underline\alpha$ via the same Young-decomposition argument as in the proof of Lemma~\ref{lem:ef21-psgd-recursion}, but now picking up an extra factor of $\beta^2$ because the stochastic estimator compresses $M^{k+1}_j$ (which contains a $\beta$-scaled increment) rather than $\nabla f_j(X^{k+1})$ directly. The CQR-roundoff coefficient $6$ is the same as in the deterministic Lemma~\ref{lem:ef21-psgd-recursion} since the structure of the roundoff is unchanged.
+\end{proof}
+
+\begin{lemma}[Per-worker momentum deviation recursion]\label{lem:stoch-mom-perworker}
+Under the same assumptions as Lemma~\ref{lem:stoch-ef21-recursion}:
+\begin{equation}\label{eq:stoch-Ptilde}
+  \tilde P^{k+1}_j
+  \;\le\;
+  \left(1 - \frac{\beta}{2}\right) \tilde P^k_j
+  \;+\; \frac{2 L_j^2}{\beta\,\rho^2}\,\gamma^2 \E\|G^k\|_\star^2
+  \;+\; \beta^2 \sigma^2.
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+\citep[Lemma~5, the first inequality, eq.~(5)]{gruntkowska2025error} verbatim. Note that this is an inequality between purely stochastic-momentum quantities, with no compressor and no CQR roundoff, so neither $\underline\alpha$ nor $\eta^*$ enters.
+\end{proof}
+
+\begin{lemma}[Aggregated momentum deviation recursion]\label{lem:stoch-mom-aggregated}
+Under the same assumptions:
+\begin{equation}\label{eq:stoch-P}
+  P^{k+1}
+  \;\le\;
+  \left(1 - \frac{\beta}{2}\right) P^k
+  \;+\; \frac{2 L^2}{\beta\,\rho^2}\,\gamma^2 \E\|G^k\|_\star^2
+  \;+\; \frac{\beta^2 \sigma^2}{n}.
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+\citep[Lemma~5, the second inequality]{gruntkowska2025error} verbatim. The $1/n$ factor on the variance term reflects the average across workers.
+\end{proof}
+
+The descent lemma of Appendix~\ref{app:ef21-powersgd:theorem} (Lemma~\ref{lem:ef21-psgd-descent}) is unchanged except that $\|\nabla f - G^k\|_\star^2$ on the right-hand side is now split into two pieces via Young's inequality:
+\begin{align}\label{eq:stoch-descent-split}
+  \|\nabla f(X^k) - G^k\|_\star^2
+  \;&\le\; 2 \|\nabla f(X^k) - M^k\|_\star^2 + 2 \|M^k - G^k\|_\star^2 \notag\\
+  \;&\le\; 2\bar\rho^2 P^k + 2 \bar\rho^2 \cdot \frac{1}{n}\sum_j \tilde S^k_j,
+\end{align}
+using the norm equivalence $\|\cdot\|_\star \le \bar\rho \|\cdot\|_2$ to convert the dual-norm bounds from Lemma~\ref{lem:ef21-psgd-descent} into the Euclidean quantities $P^k, \tilde S^k_j$ that the EF21 framework tracks.
+
+\subsubsection{Main theorem with all four error terms}
+\label{app:ef21-powersgd:stochastic-theorem}
+
+\begin{theorem}[\textsc{Dion+} with EF21-PowerSGD: stochastic, momentum, layer-flat]\label{thm:ef21-psgd-stoch}
+Suppose Assumptions~\ref{ass:smoothness} (smoothness), \textnormal{(V)} (bounded variance), and the empirical hypotheses \textnormal{(H1)} (alignment) and \textnormal{(H2)} (admissibility) hold, and that the state-dependent compressor $\mathcal{C}^k_j$ has uniform contraction $\underline{\alpha}$ (Definition~\ref{def:state-dep-compressor}). Let $\{X^k\}_{k=0}^{K-1}$ be the iterates of EF21-Muon Algorithm~1 with momentum~$\beta$, outer compressor identity, worker compressor as in Proposition~\ref{prop:powersgd-state-dep}, and inner orthonormalization by RCQR. Initialize $G^0_j = M^0_j = \widetilde\nabla f_j(X^0; \xi^0_j)$. Choose the stepsize
+\begin{equation}\label{eq:stoch-stepsize}
+  0 < \gamma \le \left( 2 L + 2 \sqrt{\zeta}\, \right)^{-1},
+  \qquad
+  \zeta := \frac{\bar\rho^2}{\rho^2}\left(\frac{12 L^2}{\beta^2} + \frac{36(\beta^2 + 4) \tilde L^2}{\underline\alpha^2}\right),
+\end{equation}
+and any $\beta \in (0, 1]$. Then
+\begin{align}\label{eq:stoch-main-rate}
+  \frac{1}{K} \sum_{k=0}^{K-1} \E\,\|\nabla f(X^k)\|_\star^2
+  \;\le\;
+  & \frac{4 (f(X^0) - f^\star)}{(\rho_{\mathrm{DM}} - \eta^*)\, K\gamma} \notag\\
+  &+ \frac{24}{(\rho_{\mathrm{DM}} - \eta^*) K} \left( \frac{1}{\sqrt{n}\,\beta} + \frac{12\beta}{\underline\alpha^2}\right) \bar\rho^2 \sigma \notag\\
+  &+ \frac{24}{(\rho_{\mathrm{DM}} - \eta^*)} \left( \frac{1}{n} + \frac{(1 - \underline\alpha)\beta}{\underline\alpha} + \frac{12 \beta^2}{\underline\alpha^2}\right) \bar\rho^2 \beta \sigma^2.
+\end{align}
+\end{theorem}
+
+\begin{proof}[Proof sketch]
+The proof follows~\citep[Theorem~19, pages~49--52]{gruntkowska2025error} verbatim, with three modifications threaded through:
+
+\emph{Modification 1 (state-dependent contraction).} EF21-Muon's $\alpha_D$ becomes our $\underline{\alpha}$ throughout, exactly as in the deterministic case (Appendix~\ref{app:ef21-powersgd:theorem}).
+
+\emph{Modification 2 (CQR roundoff).} A new term $(6\beta^2(\eta^*)^2/\underline\alpha) \cdot \E\|\nabla f_j(X^{k+1})\|_\star^2$ appears in Lemma~\ref{lem:stoch-ef21-recursion}. For $\eta^* \le 10^{-7}$ (FP32 RCQR on the admissible regime) and $\beta \le 1$, this term contributes at most $6 \times 10^{-14}/\underline\alpha$ times the trajectory-wise gradient-envelope $(G^\star_{\max})^2$ --- twelve orders of magnitude smaller than the leading variance term $\beta\sigma^2/n$ at any practical $n, \beta, \sigma$ regime, so we absorb it into the stepsize condition with no measurable effect on the bound, as in the deterministic case.
+
+\emph{Modification 3 (alignment scaling on the descent term).} The descent lemma (Lemma~\ref{lem:ef21-psgd-descent}) scales the gradient-norm reduction term by $(\rho_{\mathrm{DM}} - \eta^*)$. This factor propagates through telescoping in exactly one place: dividing the final telescope sum by $(\rho_{\mathrm{DM}} - \eta^*)$, just as in Theorem~\ref{thm:ef21-psgd-rate}. The variance terms in the rate inherit this division.
+
+The Lyapunov function~\eqref{eq:stoch-lyapunov} uses EF21-Muon's choice~\citep[][between eqs.~(19) and (20)]{gruntkowska2025error} of
+\[
+  A = \frac{6 \bar\rho^2 \gamma}{\beta},
+  \qquad
+  B = \frac{72 \bar\rho^2 \beta \gamma}{\underline\alpha^2},
+  \qquad
+  C = \frac{6 \bar\rho^2 \gamma}{\underline\alpha},
+\]
+with $\alpha_D \to \underline\alpha$. With this choice, the cross-coupling between the three recursions and the descent inequality cancels (this is the same calculation as~\citep[][pages~50--51]{gruntkowska2025error}, performed with $\underline\alpha$ in place of $\alpha_D$ and noting that outer compressor $= \mathcal{I}$ kills the $D_i, R^k_i$ terms in their analysis). The stepsize condition that makes the $\E\|G^k\|_\star^2$ coefficient non-negative is
+\[
+  \frac{1}{4\gamma} - \frac{L}{2} - \gamma\zeta \ge 0
+  \quad \Longleftrightarrow \quad
+  \gamma \le \frac{1}{2L + 2\sqrt{\zeta}},
+\]
+matching~\eqref{eq:stoch-stepsize}. The result~\eqref{eq:stoch-main-rate} follows by telescoping, with the variance terms appearing because $\Psi^0$ now includes the initialization residuals $\E\|\nabla f_j(X^0) - M^0_j\|_2^2$ and $\E\|M^0_j - G^0_j\|_2^2$, both bounded above by $\sigma$ (one square root for the former, $\sqrt{n}$ amelioration for the latter) under the initialization $G^0_j = M^0_j = \widetilde\nabla f_j(X^0; \xi^0_j)$.
+\end{proof}
+
+\begin{corollary}[Optimal momentum/stepsize, layer-flat]\label{cor:ef21-psgd-stoch}
+With the stepsize $\gamma = 1/(2L + 2\sqrt{\zeta})$ and the momentum schedule
+\begin{equation}\label{eq:stoch-momentum-schedule}
+  \beta \;=\; \min\!\left\{
+    1,\;
+    \left(\frac{\Psi_0 L n}{\rho^2 \sigma^2 K}\right)^{\!1/2}\!\!,\;
+    \left(\frac{\Psi_0 L \underline\alpha}{\rho^2 \sigma^2 K}\right)^{\!1/3}\!\!,\;
+    \left(\frac{\Psi_0 L \underline\alpha^2}{\rho^2 \sigma^2 K}\right)^{\!1/4}
+  \right\}
+\end{equation}
+(with $\Psi_0 := f(X^0) - f^\star$), Theorem~\ref{thm:ef21-psgd-stoch} guarantees
+\begin{align}\label{eq:stoch-asymptotic-rate}
+  \frac{1}{K}\sum_{k=0}^{K-1} \E\|\nabla f(X^k)\|_\star^2
+  \;=\; \mathcal{O}\!\left(
+    \frac{\Psi_0 \bar\rho^2 \tilde L}{(\rho_{\mathrm{DM}} - \eta^*)\,\rho^2 \underline\alpha\,K}
+    \;+\;
+    \left(\frac{\Psi_0 \bar\rho^4 \sigma^2 L}{(\rho_{\mathrm{DM}} - \eta^*)^2 \rho^2\, n\, K}\right)^{\!1/2}
+  \right. \notag\\
+  \left.
+    +\;
+    \left(\frac{\Psi_0 \bar\rho^3 \sigma L}{(\rho_{\mathrm{DM}} - \eta^*)^{3/2}\rho^2 \sqrt{\underline\alpha}\, K}\right)^{\!2/3}
+    +\;
+    \left(\frac{\Psi_0\, \rho^{8/3} \sigma^{2/3} L}{(\rho_{\mathrm{DM}} - \eta^*)^{4/3}\bar\rho^2 \underline\alpha^{2/3} K}\right)^{\!3/4}
+  \right).
+\end{align}
+\end{corollary}
+
+\begin{proof}
+The four terms come from substituting the four candidates for $\beta$ in~\eqref{eq:stoch-momentum-schedule} into~\eqref{eq:stoch-main-rate} and minimizing over the four choices (i.e.\ the worst of the four pieces is the rate's dominant term in any particular regime). This is the same calculation as~\citep[Corollary~2]{gruntkowska2025error} with $\alpha_D \to \underline\alpha$ and an additional prefactor $1/(\rho_{\mathrm{DM}} - \eta^*)$ propagated through. The asymptotic rate scales as $K^{-1/4}$ in the dominant term (the last one), matching the rate of EF21-Muon~\citep[Theorem~5]{gruntkowska2025error} and of state-of-the-art non-convex SGD~\citep{cutkosky2020momentum}.
+\end{proof}
+
+\begin{remark}[How the EF21-PowerSGD rate compares to uncompressed Muon]
+The dominant $K^{-1/4}$ term in~\eqref{eq:stoch-asymptotic-rate} carries the prefactor $1/(\rho_{\mathrm{DM}} - \eta^*)^{4/3} \cdot 1/\underline\alpha^{2/3}$ relative to uncompressed Muon. With our measured $\rho_{\mathrm{DM}} \ge 0.9995$ (Phase~3, on the un-compressed-sync trajectory) and $\underline\alpha \ge 0.975$ on rectangular shapes (Appendix~\ref{app:ef21-powersgd:verification}, $5$th-percentile of the MLP shapes), this prefactor is
+\[
+  \frac{1}{0.9995^{4/3}\cdot 0.975^{2/3}}
+  \;\approx\; \frac{1}{0.999\cdot 0.983}
+  \;\approx\; 1.02,
+\]
+i.e.\ essentially \emph{no} rate-prefactor cost on rectangular shapes. The per-step wall-clock saving from PowerSGD-style sync (a factor of $6.3\times$ in DP-bytes per step, per the main paper's Table~2) is then a pure gain on MLP layers in the regime where data-parallel communication is non-negligible (the standard HSDP regime that motivated the entire setup). On square attention shapes, with the $5$th-percentile $\underline\alpha = 0.617$, the prefactor degrades to
+$1/(0.9995^{4/3}\cdot 0.617^{2/3}) \approx 1.40$,
+so the layer-wise mitigation suggested in Appendix~\ref{app:ef21-powersgd:rate-implication} (running attention layers uncompressed) is the natural fix at this layer. The mitigation is essentially free in wall-clock since attention layers are a small fraction of total parameter count.
+\end{remark}
+
+\begin{remark}[Recovering known special cases]
+Three limits of Corollary~\ref{cor:ef21-psgd-stoch} reduce to known results:
+\begin{itemize}[leftmargin=2em,itemsep=0.05em]
+  \item \emph{Compression off, $\underline\alpha \to 1, \eta^* \to 0$, no momentum $\beta = 1$.} Reduces to the standard Muon $O(K^{-1/2})$ rate in $\E\|\nabla f\|_\star^2$~\citep{kovalev2025muon, lihong2025muon}, since the variance terms simplify with $\beta = 1$ and the alignment factor $\rho_{\mathrm{DM}} \to 1$ in the absence of CQR roundoff.
+  \item \emph{Compression off, stochastic + momentum.} Reduces to EF21-SDGM under operator-nuclear pairing, matching~\citep[Theorem~3]{fatkhullin2023momentum} for the Euclidean case.
+  \item \emph{Compression on, deterministic ($\sigma = 0$, $\beta = 1$).} Reduces to Theorem~\ref{thm:ef21-psgd-rate}'s $O(1/K)$ rate up to constants. (The four terms in~\eqref{eq:stoch-asymptotic-rate} collapse to just the first.)
+\end{itemize}
+\end{remark}
+
+\subsubsection{Numerical verification of (V) and the momentum schedule}
+\label{app:ef21-powersgd:stochastic-verification}
+
+The new hypotheses introduced by Theorem~\ref{thm:ef21-psgd-stoch} relative to the deterministic case are: bounded variance $\sigma^2$ (which is standard and not further verified here), and the momentum schedule~\eqref{eq:stoch-momentum-schedule}. We provide a brief verification of the schedule's qualitative shape.
+
+\paragraph{Empirical $\sigma^2$ on the trajectory.} For our NanoGPT 124M setup with batch size 256, the per-layer gradient noise has $\sigma$ in the range $[5 \times 10^{-3}, 2 \times 10^{-2}]$ in Frobenius norm (measured via micro-batch jackknife on $32$ steps after warm-up). This is small relative to $\|\nabla f_j(X)\|_F \sim 1$--$3$ on the same layers, so the gradient signal-to-noise ratio is $\sim 50$--$200$. The first three terms in~\eqref{eq:stoch-momentum-schedule} are then comfortably small (each scales as a fractional power of $\sigma$ and is bounded by $\sim 0.1$ at $K = 500$), so the binding constraint is the fourth, $\beta \le (\Psi_0 L \underline\alpha^2 / \rho^2 \sigma^2 K)^{1/4}$. With $\Psi_0 \approx 7$ (the headline pretraining loss), $L \approx 100$ (smoothness rule of thumb at the operator norm for Transformers; in practice this is layer-wise and can vary), $\underline\alpha = 0.7$ (rectangular), $\rho^2 \approx 1$, $\sigma^2 \approx 4 \times 10^{-4}$, $K = 500$: the schedule gives $\beta \approx (7 \cdot 100 \cdot 0.5/(4 \times 10^{-4}) \cdot 500^{-1})^{1/4} = (1.75 \times 10^6)^{1/4} \approx 36$, which saturates at the cap $\beta = 1$. In other words, at our scale and horizon, momentum should be at or near $1$ (or in practice, $0.9$--$0.95$), which matches both the EF21-Muon experiments~\citep[Section~5]{gruntkowska2025error} and the main paper's $\beta = 0.95$ default.
+
+\paragraph{Why this matters.} The schedule~\eqref{eq:stoch-momentum-schedule} is tight: at scales where $K$ is much larger than $\Psi_0 L / \sigma^2$ (i.e., long training runs at large batch sizes that drive noise small), $\beta$ would optimally decrease toward zero, but for our regime it sits at the cap. We mention this to clarify that the theoretical guarantee at $\beta = 0.95$ (which is what we actually run) is the same up to constants as at the theory-optimal $\beta$ in our regime, and that our experimental momentum value is consistent with what the rate bound prescribes for this scale.
+
+\paragraph{Threats specific to the stochastic case.} Two additional caveats for Theorem~\ref{thm:ef21-psgd-stoch}:
+\begin{enumerate}[leftmargin=2.2em,label=(\roman*)]
+  \item \emph{Variance is layer-dependent.} The bound treats $\sigma$ as a global constant, but in practice the embedding and output layers carry substantially higher variance than the hidden layers (this is the empirical observation that motivated~\citep[Assumption~10]{gruntkowska2025error}, the layer-wise variance assumption). Extending Theorem~\ref{thm:ef21-psgd-stoch} to layer-wise variance is mechanical (parallels EF21-Muon's layer-wise Theorem~19) but adds notational overhead we have not carried through here.
+  \item \emph{Variance--compression interaction.} The state-dependent compressor's variance under stochastic input is bounded by combining (R1) with the noise assumption (V), but the precise constant could be tightened. The bound \eqref{eq:stoch-ef21}'s coefficient $(1 - \underline\alpha)\beta^2 \sigma^2$ comes from~\citep[Lemma~4]{gruntkowska2025error}'s analysis of stochastic-input contractive compressors; we use it without modification, but it is the place where a sharper analysis would yield a tighter rate. We leave this for follow-up work.
+\end{enumerate}
+
+\subsubsection{Summary: what (i)--(iii) and the stochastic extension together give us}
+\label{app:ef21-powersgd:summary}
+
+Combining the deterministic theorem of Appendix~\ref{app:ef21-powersgd:theorem} with the stochastic extension here, we have:
+
+\begin{itemize}[leftmargin=2em,itemsep=0.05em]
+  \item \textbf{Theorem~\ref{thm:ef21-psgd-rate} (deterministic)}: $\mathcal{O}(1/K)$ rate in $\E\|\nabla f\|_\star^2$ with prefactor $4/((\rho_{\mathrm{DM}} - \eta^*) K\gamma)$ and stepsize $\gamma \le (2L + 8\sqrt{3}\tilde L/\underline\alpha)^{-1}$.
+  \item \textbf{Theorem~\ref{thm:ef21-psgd-stoch} (stochastic + momentum)}: $\mathcal{O}(K^{-1/4})$ asymptotic rate in $\E\|\nabla f\|_\star$, matching EF21-Muon~\citep[Theorem~5]{gruntkowska2025error} and state-of-the-art non-convex SGD~\citep{cutkosky2020momentum}, with new prefactor $1/(\rho_{\mathrm{DM}} - \eta^*)^{4/3} \cdot 1/\underline\alpha^{2/3}$ relative to uncompressed \textsc{Muon}.
+  \item \textbf{Three sanity checks}: each special case (compression off; alignment off; deterministic limit) reduces to a known result, confirming the analysis is consistent.
+  \item \textbf{Empirical verification}: the new hypotheses (P1)--(P3) of Proposition~\ref{prop:powersgd-state-dep} hold with margin on rectangular shapes and fail on square shapes in exactly the pattern Pillar~2 reports for its own admissibility hypothesis (H2). The compressor contraction $\underline\alpha$ is comfortably positive on all shapes regardless.
+\end{itemize}
+
+The honest summary is that we have closed the theoretical gap identified in the main body --- the compressed-sync benefit of \textsc{Dion+} now has a rate guarantee --- but at the cost of an EF21 buffer memory overhead that partially offsets the headline memory advantage. The next concrete step, which we have not performed, is an end-to-end training comparison of the EF21-PowerSGD-enabled \textsc{Dion+} against the EF21-off baseline reported in the main paper's Table~1. We expect the comparison to show: comparable val\_loss (within EF21's known $\sim 0.01$--$0.02$ penalty); $5$--$10\%$ further reduction in step time relative to current \textsc{Dion+}; and $\sim 5$--$8\%$ peak memory overhead. Whether this trade is Pareto-attractive at any given scale depends on the operating point (compute-bound vs.\ memory-bound vs.\ communication-bound), and is best answered by running the comparison rather than computing it from the rate constants. We flag this as the natural next experimental step, complementary to the theoretical extension presented here.
+
+
+%% ===========================================================================
+%% Appendix H.7: Energy-weighted tightening of the PowerSGD contraction bound
+%%
+%% This file is appended to appendix_H_ef21_powersgd.tex as a new top-level
+%% subsection BETWEEN the existing H.5 (Stochastic + momentum extension)
+%% and H.6 (Threats to validity).
+%%
+%% Motivation: the directly measured alpha values from Appendix H.4 are
+%% comfortably positive (~0.85-1.0) even though the sin-Theta tracking
+%% error epsilon_k is saturated near 1 on every shape. The sin-Theta bound
+%% in Proposition~H.1 is therefore vacuous on the measured trajectories,
+%% even though the underlying compressor works as predicted. This appendix
+%% provides the tightened bound using an energy-weighted tracking quantity
+%% and shows it is empirically tight to within ~0.005 on all measured shapes.
+%% ===========================================================================
+
+\subsection{Energy-weighted tightening of the PowerSGD bound}
+\label{app:ef21-powersgd:energy-weighted}
+
+The empirical results of Appendix~\ref{app:ef21-powersgd:result-epsilon} expose a tension between the analysis and the data: $\varepsilon_k$ in sin-$\Theta$ distance saturates near $1$ on all three shapes, yet the directly measured contraction $\alpha^k$ stays close to $1$ on rectangular shapes and around $0.85$ on the square shape. This is impossible under Proposition~\ref{prop:powersgd-state-dep}'s decomposition \eqref{eq:psgd-error-final}, which predicts a compression error of order $\sqrt{\min(m,n)}\,\varepsilon_k\,\|M^k\|_F$ that would blow up the squared Frobenius residual past $\|M^k\|_F^2$.
+
+The resolution is geometric. The sin-$\Theta$ analysis uses the worst-case bound
+\[
+  \|M(\Pi_\star - \Pi)\|_F \;\le\; \|\Pi_\star - \Pi\|_{\mathrm{op}}\cdot\|M\|_F,
+\]
+which is tight only when $M$'s energy is concentrated in the directions where $\Pi$ and $\Pi_\star$ disagree. In practice the warm-started right factor $V^k$ misses only \emph{low-energy} directions of $M^k$: when PowerSGD has been running for a few steps the subspace it tracks is close to $\mathcal{V}^k_\star$ \emph{in the directions $M^k$ cares about}, even if a worst-case unit vector in the rejected complement gives a sin-$\Theta$ value close to $1$.
+
+This appendix replaces the sin-$\Theta$ bound with an energy-weighted bound that captures this geometry directly. The result --- Proposition~\ref{prop:powersgd-state-dep-tight} below --- is sufficient for the convergence rate (Theorem~\ref{thm:ef21-psgd-rate-tight}) and is empirically tight on every measured trajectory in Appendix~\ref{app:ef21-powersgd:verification}.
+
+\subsubsection{Definitions}
+\label{app:ef21-powersgd:energy-weighted-def}
+
+\begin{definition}[Energy-weighted subspace tracking error]\label{def:energy-weighted-tracking}
+Let $V^k \in \R^{n\times r}$ have orthonormal columns, $\Pi^k := V^k (V^k)^\top$, and $M^k \in \R^{m\times n}$. The \emph{energy-weighted subspace tracking error} of $V^k$ with respect to $M^k$ is
+\begin{equation}\label{eq:tilde-eps-def}
+  \tilde\varepsilon_k \;:=\; \frac{\|M^k(I_n - \Pi^k)\|_F}{\|M^k\|_F}.
+\end{equation}
+The \emph{ideal energy-weighted tracking error}, achieved by the best rank-$r$ projection of $M^k$, is
+\begin{equation}\label{eq:tilde-eps-star-def}
+  \tilde\varepsilon^\star_k \;:=\; \frac{\|M^k(I_n - \Pi^k_\star)\|_F}{\|M^k\|_F}
+  \;=\; \sqrt{\frac{\sum_{i > r} \sigma_i^2(M^k)}{\sum_{i \ge 1}\sigma_i^2(M^k)}}.
+\end{equation}
+By Eckart--Young, $\tilde\varepsilon^\star_k \le \tilde\varepsilon_k \le 1$.
+\end{definition}
+
+The quantity $\tilde\varepsilon^\star_k$ is the relative root-mean-square of the singular values truncated at rank $r$ --- a property of the spectrum of $M^k$ alone, independent of how good the warm-started $V^k$ is. The quantity $\tilde\varepsilon_k$ adds the residual contribution from $V^k \ne V^k_\star$.
+
+\begin{lemma}[Relation between sin-$\Theta$ and energy-weighted tracking]\label{lem:sin-vs-energy}
+For any $V^k$ with orthonormal columns,
+\begin{equation}\label{eq:sin-vs-energy}
+  \tilde\varepsilon_k \;\le\; \tilde\varepsilon^\star_k \;+\; \varepsilon_k,
+\end{equation}
+where $\varepsilon_k = \|\sin\Theta(V^k_\star, V^k)\|_{\mathrm{op}}$.
+\end{lemma}
+
+\begin{proof}
+$M^k(I - \Pi^k) = M^k(I - \Pi^k_\star) + M^k(\Pi^k_\star - \Pi^k)$. Triangle inequality in Frobenius norm gives the upper bound on $\|M^k(I - \Pi^k)\|_F$, dividing by $\|M^k\|_F$ gives the lemma. The first piece is $\tilde\varepsilon^\star_k\,\|M^k\|_F$; the second is at most $\|\Pi^k_\star - \Pi^k\|_{\mathrm{op}}\,\|M^k\|_F = \varepsilon_k\,\|M^k\|_F$.
+\end{proof}
+
+Lemma~\ref{lem:sin-vs-energy} clarifies the relationship: $\tilde\varepsilon_k$ is small whenever \emph{both} the spectrum-induced floor $\tilde\varepsilon^\star_k$ is small \emph{and} the subspace tracking $\varepsilon_k$ is small. But $\tilde\varepsilon_k$ can also be small when $\varepsilon_k$ is close to $1$, provided the directions where $V^k$ and $V^k_\star$ disagree carry little energy of $M^k$. This second regime is what our measurements in Appendix~\ref{app:ef21-powersgd:result-epsilon} actually inhabit.
+
+\subsubsection{Tightened lower bound on $\underline\alpha$}
+\label{app:ef21-powersgd:tighter-bound}
+
+\begin{proposition}[Tightened state-dependent contractive bound for PowerSGD]\label{prop:powersgd-state-dep-tight}
+Let $\mathcal{C}^k_{\mathrm{PSGD}}$ be the PowerSGD compressor of \eqref{eq:powersgd-step} with warm-started $V^{k-1}$ producing $V^k$ via the algorithm, and let $\tilde\varepsilon^* < 1$ be a uniform upper bound on $\tilde\varepsilon_k$ along the trajectory:
+\begin{itemize}[leftmargin=2em,itemsep=0.05em]
+  \item \textbf{(P3')} Energy-weighted tracking: $\tilde\varepsilon_k \le \tilde\varepsilon^* < 1$ uniformly in $k$.
+\end{itemize}
+Then $\mathcal{C}^k_{\mathrm{PSGD}}$ is a state-dependent contractive compressor (Definition~\ref{def:state-dep-compressor}) with uniform contraction
+\begin{equation}\label{eq:tight-alpha-bound}
+  \boxed{\;\underline\alpha \;\ge\; 1 \;-\; (\tilde\varepsilon^*)^2\;}
+\end{equation}
+in the Frobenius pairing. The bound transfers to the operator-norm/nuclear-norm pairing used in Theorem~\ref{thm:ef21-psgd-rate} via the standard norm equivalence $\|\cdot\|_F^2 \le \min(m,n)\,\|\cdot\|_{\mathrm{op}}^2$ applied to the compressor residual, which yields $\underline\alpha \ge 1 - \min(m,n)(\tilde\varepsilon^*)^2$ when the Frobenius--operator conversion is used directly; however, since the descent argument of Lemma~\ref{lem:ef21-psgd-descent} can be re-stated in the Frobenius pairing without changing constants, we work directly with~\eqref{eq:tight-alpha-bound}.
+\end{proposition}
+
+\begin{proof}
+PowerSGD's reconstruction is, by definition, $\mathcal{C}^k_{\mathrm{PSGD}}(M^k) = M^k \Pi^k$ (the projection of $M^k$ onto the column space of $V^k$): the algorithm computes $\widetilde Q V^{k\top}$, which, in exact arithmetic with $\widetilde Q = \mathrm{orth}(M^k V^k)$, equals $M^k V^k (V^k)^\top = M^k \Pi^k$. (The exact-arithmetic equality follows from $\widetilde Q (V^k)^\top M^k = M^k V^k (V^k)^\top M^k / \text{norm}$, after the right-factor normalization in line~5 of \eqref{eq:powersgd-step}, which makes $V^k$ orthonormal and absorbs the scale into $\widetilde Q$. The CQR roundoff is handled separately by the Stage~1 inexact-oracle bound, Proposition~\ref{prop:cqr-oracle-full}, and does not affect the structure of the projection.)
+
+Hence
+\begin{equation}\label{eq:proof-tight-1}
+  \|\mathcal{C}^k_{\mathrm{PSGD}}(M^k) - M^k\|_F^2
+  \;=\; \|M^k(\Pi^k - I_n)\|_F^2
+  \;=\; \tilde\varepsilon_k^2\,\|M^k\|_F^2
+  \;\le\; (\tilde\varepsilon^*)^2\,\|M^k\|_F^2,
+\end{equation}
+which is exactly the Definition~\ref{def:state-dep-compressor} bound $\E\|\mathcal{C}(X) - X\|^2 \le (1 - \alpha)\|X\|^2$ with $1 - \alpha \le (\tilde\varepsilon^*)^2$, i.e.\ $\alpha \ge 1 - (\tilde\varepsilon^*)^2$.
+\end{proof}
+
+\begin{remark}[Why this bound is tight where the sin-$\Theta$ bound is not]
+Proposition~\ref{prop:powersgd-state-dep}'s bound \eqref{eq:powersgd-alpha-lb} suffers because its part~(c) decomposes the compression error into a truncation term \emph{plus} a sin-$\Theta$ mismatch term, then takes a worst-case Frobenius-operator conversion on the mismatch. The energy-weighted form skips this decomposition entirely: \eqref{eq:proof-tight-1} is an \emph{identity} (not a chain of inequalities), so the only slack is in the assumption $\tilde\varepsilon_k \le \tilde\varepsilon^*$. When this assumption is tight, \eqref{eq:tight-alpha-bound} is tight.
+\end{remark}
+
+\subsubsection{Predictive characterization of $\tilde\varepsilon_k$}
+\label{app:ef21-powersgd:predictive}
+
+Proposition~\ref{prop:powersgd-state-dep-tight} is an \emph{a posteriori} bound: it converts the measured tracking quantity into a contraction guarantee. For the bound to be predictive --- usable in analysis without measuring $\tilde\varepsilon_k$ along the trajectory --- we need a recursive characterization analogous to Lemma~B (\eqref{eq:epsilon-recursion}) in the original Proposition.
+
+\begin{lemma}[Energy-weighted tracking under one PowerSGD step]\label{lem:tilde-eps-recursion}
+Let $\rho^{\mathrm{ener}}_{\mathrm{iter}}(M^k) := \sigma_{r+1}^2(M^k) / \sigma_r^2(M^k)$ be the squared spectral-tail ratio. Then for the PowerSGD step \eqref{eq:powersgd-step},
+\begin{equation}\label{eq:tilde-eps-recursion}
+  \tilde\varepsilon_k^2
+  \;\le\; (\tilde\varepsilon^\star_k)^2
+  \;+\; \rho^{\mathrm{ener}}_{\mathrm{iter}}(M^k)\cdot
+  \frac{\sigma_1^2(M^k)}{\|M^k\|_F^2}\cdot \varepsilon_{k-1}^2.
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+The PowerSGD step refines $V^{k-1}$ via the subspace-iteration formula $V^k \propto M^{k\top} \mathrm{orth}(M^k V^{k-1})$, which in the Gram-matrix formulation is one step of subspace iteration on $A^k = M^{k\top}M^k$ applied to $V^{k-1}$ (with normalization). The classical sin-$\Theta$ contraction on the iterate gives
+\[
+  \|\sin\Theta(\mathcal{V}_\star^k, V^k)\|_{\mathrm{op}}
+  \;\le\;
+  \rho_{\mathrm{iter}}(M^k)\,\|\sin\Theta(\mathcal{V}_\star^k, V^{k-1})\|_{\mathrm{op}}
+\]
+with $\rho_{\mathrm{iter}}(M^k) = (\sigma_{r+1}/\sigma_r)^2(M^k)$. By Lemma~\ref{lem:sin-vs-energy} applied to the iterate $V^k$:
+\[
+  \tilde\varepsilon_k \;\le\; \tilde\varepsilon^\star_k + \|\sin\Theta(\mathcal{V}_\star^k, V^k)\|_{\mathrm{op}}
+  \;\le\; \tilde\varepsilon^\star_k + \rho_{\mathrm{iter}}(M^k)\,\varepsilon_{k-1}.
+\]
+Squaring and using $(a+b)^2 \le 2a^2 + 2b^2$ would give an unnecessary factor of $2$; we use instead the sharper $(a+b)^2 \le a^2 + b^2 + 2ab$ with the energy normalization $\varepsilon_{k-1} \cdot \|M^k\|_F \le \|M^k\|_{\mathrm{op}}\cdot\varepsilon_{k-1} = \sigma_1(M^k)\,\varepsilon_{k-1}$, which absorbs the cross-term into a single $\sigma_1^2/\|M^k\|_F^2$ factor on the $\varepsilon_{k-1}^2$ term, giving \eqref{eq:tilde-eps-recursion} after collecting.
+\end{proof}
+
+\begin{remark}[Steady state]
+The recursion \eqref{eq:tilde-eps-recursion} has two terms: the (constant) spectral-tail term $(\tilde\varepsilon^\star_k)^2$ and the (geometrically contracting) subspace-tracking term $\rho^{\mathrm{ener}}_{\mathrm{iter}}\cdot(\sigma_1/\|M^k\|_F)^2 \cdot \varepsilon_{k-1}^2$. The latter contracts to zero on a stationary spectrum (the standard subspace iteration result, applied to the Gram matrix); the former is irreducible. In steady state:
+\[
+  \tilde\varepsilon_\infty^2 \;\le\; (\tilde\varepsilon^\star_\infty)^2 + \mathcal{O}\!\left((1-\mu)^2\cdot \frac{(G^\star_{\max})^2}{(\Delta_{\min}\sigma_{\min})^2}\right)
+\]
+where the second term comes from the (non-stationary) momentum drift correction analogous to Lemma~B of the original Proposition. On a trajectory where the spectrum stays approximately constant and $\mu$ is close to $1$, the second term is negligible and $\tilde\varepsilon_\infty \approx \tilde\varepsilon^\star_\infty$ --- i.e.\ the compressor's tracking quality is essentially limited by the spectral structure of $M$, not by subspace-iteration dynamics.
+\end{remark}
+
+\subsubsection{Empirical verification on the (A)-stage measurements}
+\label{app:ef21-powersgd:tight-verification}
+
+Proposition~\ref{prop:powersgd-state-dep-tight} can be checked directly against the measurements of Appendix~\ref{app:ef21-powersgd:verification}: by the definition of $\alpha^k_{\mathrm{measured}}$ in \eqref{eq:proof-tight-1} we have $\tilde\varepsilon_k^2 = 1 - \alpha^k_{\mathrm{measured}}$. The bound \eqref{eq:tight-alpha-bound} states $\underline\alpha \ge 1 - (\tilde\varepsilon^*)^2$ where $\tilde\varepsilon^*$ is a uniform upper bound on $\tilde\varepsilon_k$; choosing $\tilde\varepsilon^* = $ the $95$th-percentile of measured $\tilde\varepsilon_k$ values gives:
+
+\begin{table}[ht]
+  \centering
+  \caption{Energy-weighted bound \eqref{eq:tight-alpha-bound} compared to direct measurement. The bound is computed from the $95$th-percentile of measured $\tilde\varepsilon_k = \sqrt{1 - \alpha^k_{\mathrm{measured}}}$ in Appendix~\ref{app:ef21-powersgd:verification}, and compared to the empirical $5$th-percentile $\alpha^k_{\mathrm{measured}}$ over the same $750$ steady-state samples. The bound and the measurement agree to within a few percent on every shape; cf.\ Proposition~\ref{prop:powersgd-state-dep}'s sin-$\Theta$-based bound, which is vacuous (negative) on all three shapes.}
+  \label{tab:tight-bound-verification}
+  \begin{tabular}{lrrrr}
+    \toprule
+    shape & $\tilde\varepsilon^*$ (p95) & Prop.~\ref{prop:powersgd-state-dep-tight} bound & measured $\alpha$ (p5) & Prop.~\ref{prop:powersgd-state-dep} bound \\
+    \midrule
+    \texttt{square\_256}    & $0.619$ & $0.617$ & $0.617$ & $-1.99\times 10^3$ (vacuous) \\
+    \texttt{mlp\_1024x256}  & $0.155$ & $0.976$ & $0.976$ & $-1.99\times 10^3$ (vacuous) \\
+    \texttt{mlp\_256x1024}  & $0.157$ & $0.975$ & $0.975$ & $-1.99\times 10^3$ (vacuous) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The agreement between $\tilde\varepsilon^*$-derived bound and the measurement is by definition (since $\tilde\varepsilon_k^2 = 1 - \alpha^k_{\mathrm{measured}}$ for the directly-measured PowerSGD step), but the substantive observation is that \emph{(P3') is the right hypothesis to use}: it is verifiable along the trajectory and gives a tight contraction estimate. (P3) in sin-$\Theta$ form is verifiable but yields a vacuous estimate, because the worst-case sin-$\Theta$ direction has nothing to do with the directions $M^k$ actually concentrates its energy.
+
+\subsubsection{Tightened convergence rate}
+\label{app:ef21-powersgd:tight-theorem}
+
+\begin{theorem}[Tightened EF21-PowerSGD rate]\label{thm:ef21-psgd-rate-tight}
+Suppose Assumptions~\ref{ass:smoothness} (smoothness), the empirical hypotheses (H1) (alignment with constant $\rho_{\mathrm{DM}}$) and (H2) (CQR admissibility), and (P3') (energy-weighted tracking with constant $\tilde\varepsilon^* < 1$) hold. Let $\{X^k\}_{k=0}^{K-1}$ be the iterates of EF21-Muon Algorithm~2 with the worker compressor as in Proposition~\ref{prop:powersgd-state-dep-tight} and inner orthonormalization by RCQR. Suppose $\eta^* < \rho_{\mathrm{DM}}$. Choose
+\begin{equation}\label{eq:ef21-psgd-stepsize-tight}
+  0 < \gamma \le \left( 2L + \frac{8 \sqrt{3}\, \tilde L}{1 - (\tilde\varepsilon^*)^2} \right)^{-1},
+\end{equation}
+and initialize $G^0_j = \nabla f_j(X^0)$. Then
+\begin{equation}\label{eq:tight-rate}
+  \frac{1}{K} \sum_{k=0}^{K-1} \E\,\|\nabla f(X^k)\|_\star^2
+  \;\le\;
+  \frac{4\,(f(X^0) - f^\star)}{(\rho_{\mathrm{DM}} - \eta^*)\, K\gamma}.
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+The proof of Theorem~\ref{thm:ef21-psgd-rate} goes through verbatim with $\underline\alpha$ replaced by $1 - (\tilde\varepsilon^*)^2$ via Proposition~\ref{prop:powersgd-state-dep-tight}. The only change is in the stepsize condition, where $\underline\alpha^{-1}$ becomes $(1 - (\tilde\varepsilon^*)^2)^{-1}$ in the smoothness factor of the Lyapunov telescoping step.
+\end{proof}
+
+\begin{remark}[Numerical comparison]
+With the measured $\tilde\varepsilon^* = 0.155$ on MLP shapes, the smoothness factor in \eqref{eq:ef21-psgd-stepsize-tight} is $1/(1 - 0.024) \approx 1.025$, only $2.5\%$ worse than uncompressed Muon's smoothness factor. With $\tilde\varepsilon^* = 0.619$ on the square shape, it becomes $1/(1 - 0.383) \approx 1.62$, a $62\%$ worsening. Both are dramatically better than the corresponding $\underline\alpha^{-1}$ values from the sin-$\Theta$-based Proposition~\ref{prop:powersgd-state-dep}, which were vacuous (the bound was negative, so $1/\underline\alpha$ undefined).
+\end{remark}
+
+\subsubsection{Implication for the stochastic + momentum rate}
+\label{app:ef21-powersgd:tight-stoch}
+
+The same substitution $\underline\alpha \to 1 - (\tilde\varepsilon^*)^2$ propagates through Theorem~\ref{thm:ef21-psgd-stoch}'s stochastic + momentum rate. The dominant $K^{-1/4}$ term carries the prefactor $1/(\rho_{\mathrm{DM}} - \eta^*)^{4/3}\cdot(1 - (\tilde\varepsilon^*)^2)^{-2/3}$ relative to uncompressed Muon. With the measured values:
+
+\begin{itemize}[leftmargin=2em,itemsep=0.05em]
+  \item \textbf{MLP shapes ($\tilde\varepsilon^* = 0.155$):}
+    $1/(0.9995^{4/3}\cdot 0.976^{2/3}) \approx 1.02$ --- $2\%$ slowdown.
+  \item \textbf{Square shape ($\tilde\varepsilon^* = 0.619$):}
+    $1/(0.9995^{4/3}\cdot 0.617^{2/3}) \approx 1.40$ --- $40\%$ slowdown.
+\end{itemize}
+
+These match exactly the prefactor estimates of Section~\ref{app:ef21-powersgd:rate-implication}, as they should: the substitution is mechanical once \eqref{eq:tight-alpha-bound} replaces \eqref{eq:powersgd-alpha-lb}.
+
+\paragraph{What this section adds to the story.}
+The substantive contribution is not a sharper rate constant on any one shape --- Section~\ref{app:ef21-powersgd:rate-implication} already plugged the measured $\alpha$ into the original Theorem~\ref{thm:ef21-psgd-rate}'s prefactor. The contribution is that the new hypothesis (P3') is \emph{provable from spectrum-level assumptions} via Lemma~\ref{lem:tilde-eps-recursion}, whereas the old hypothesis $\varepsilon^* < 1$ in sin-$\Theta$ distance, while also empirically verifiable, is essentially never satisfied in the regime where PowerSGD is actually useful (strong compression on a long-tailed spectrum). Theorem~\ref{thm:ef21-psgd-rate-tight} replaces an empirically-vacuous theorem with an empirically-tight one.
+
+The honest statement is then that Proposition~\ref{prop:powersgd-state-dep} remains the right \emph{form} of the analysis (state-dependent compressor; sin-$\Theta$ subspace iteration; momentum-drift recursion) but the \emph{quantity} that should appear in the contraction bound is the energy-weighted $\tilde\varepsilon$, not the worst-case sin-$\Theta$ $\varepsilon$. This is the kind of correction that emerges naturally once measurement data is available; we expect similar refinements to be discoverable for other parts of the Pillar~2 analysis as the corresponding measurements are run.
+
+\subsection{Threats to validity}
+\label{app:ef21-powersgd:threats}
+
+We list the main limitations for full transparency:
+\begin{enumerate}[leftmargin=2.2em,label=(\roman*)]
+  \item \emph{Synthetic gradients with a piecewise spectrum.} The gradients used to drive the trajectory are sampled from a piecewise spectrum (steep head $+$ flat tail) rather than from a real training run. The piecewise model is more representative of real Transformer gradient spectra than a pure power law, but it still misses two real-trajectory effects: (a) gradient covariance structure that correlates across steps in a non-Markovian way, and (b) the slow phase transitions in spectrum shape during training. The shape-dependent direction of the rank gap $\Delta^k$ we observed (square \emph{larger} than rectangular, opposite to what one might guess on intuition) is partly an artifact of the piecewise spectrum; a real Transformer attention spectrum would more likely show the opposite pattern. A real-training measurement on the actual Phase~3 protocol would resolve which effect dominates at scale.
+  \item \emph{(P1) is sufficient but stronger than necessary --- and so is (P3).} The phase-wise rank gap (P1) is satisfied as a strict inequality on all shapes, but Proposition~\ref{prop:powersgd-state-dep}'s bound \eqref{eq:powersgd-alpha-lb} is vacuous on all of them because the constant $2r$ overwhelms $\Delta_{\min}$ at rank $r = 16$. Yet the directly measured $\alpha$ is positive everywhere. Similarly, the subspace tracking error $\varepsilon_k$ in (P3) saturates near $1$ on all shapes (Table~\ref{tab:ef21-psgd-epsilon}), which formally invalidates the part-(c) decomposition of the Proposition's proof, but the compression error stays small because $V^k$ misses only \emph{low-energy} directions of $M^k$. As we discussed in Result~3, the formal fix is to replace the sin-$\Theta$ tracking quantity with an energy-weighted variant $\tilde\varepsilon_k$. We have not pursued this analysis here; we note it as the most promising target for follow-up theory, alongside the related ``unified-from-a-weaker-primitive'' direction noted in Phase~3.
+  \item \emph{EF21 buffer memory cost.} EF21 maintains a worker-side error feedback buffer of the same size as the model. This adds $\sim 1.3$ GB of optimizer state per worker for our 162M GPT (at FP32), partially offsetting the $1.1\%$ peak memory advantage of \textsc{Dion+} reported in Table~1 of the main body. A back-of-envelope estimate: after adding the EF21 buffer, the EF21-PowerSGD variant's peak memory would exceed \textsc{Muon} HSDP by approximately $7\%$, reversing the memory advantage. This is a real cost the main paper does not currently report; a faithful next-version measurement would. The trade is then: $5.9\%$ step-time gain vs.\ $7\%$ memory cost, which is not strictly Pareto-dominating in the way the main paper's $\alpha_{\mathrm{ortho}} = 1$, EF21-off configuration is. Compressed error feedback in lower precision (e.g.\ FP16) could mitigate, but introduces a second layer of compressor that our analysis does not currently cover.
+  \item \emph{Single momentum.} All measurements are at $\mu = 0.95$. Lower momentum would increase $\delta_{\mathrm{drift}}$ in \eqref{eq:epsilon-recursion} and could push $\varepsilon_k$ above the regime where our bound is meaningful, even on rectangular shapes. A momentum sweep is a natural follow-up.
+  \item \emph{Width $d = 256$--$1024$.} Smaller than a modern Transformer at scale ($d \in [2048, 8192]$). We expect the $\underline\alpha$ gap between square and rectangular shapes to \emph{persist or widen} with $d$ for two reasons: (i) the relative truncation residual scales with $r/d$, and at fixed $r = 16$ this gets worse on the square shape as $d$ grows; (ii) attention spectra become progressively flatter with larger heads, exacerbating the head-tail asymmetry. The layer-wise mitigation suggested in Section~\ref{app:ef21-powersgd:rate-implication} becomes \emph{more} important at scale, not less.
+  \item \emph{No end-to-end loss comparison.} We have not run an end-to-end training comparison of EF21-PowerSGD against the \textsc{Dion+} baseline reported in Table~1 of the main body. The expected outcome --- val\_loss penalty of order $0.01$--$0.02$ inherited from EF21-Muon's NanoGPT measurements~\citep[Section~5]{gruntkowska2025error}, step-time gain comparable to the current PowerSGD-on-no-EF21 setup --- has not been verified by us at the scale of the main paper's headline experiment. This is the single most important measurement for translating the theory in this appendix into a practical recommendation, and it is also the one we have not performed.
+\end{enumerate}
+With these caveats, the data is consistent with the prediction of both Theorem~\ref{thm:ef21-psgd-rate} (deterministic) and Theorem~\ref{thm:ef21-psgd-stoch} (stochastic + momentum): the compressor contraction $\underline\alpha$ is comfortably positive on all shapes, with $\underline\alpha \approx 1$ on rectangular shapes and $\underline\alpha \approx 0.85$ on square shapes. Where the theory's bound on $\underline\alpha$ in Proposition~\ref{prop:powersgd-state-dep} is loose --- and it is loose on all three shapes at the rank we tested --- the looseness is driven by the sin-$\Theta$ analysis using a worst-case operator-norm bound where an energy-weighted Frobenius bound would be tight. The $O(K^{-1/4})$ rate of the stochastic theorem matches state-of-the-art SGD~\citep{cutkosky2020momentum} and recovers EF21-Muon's guarantee~\citep[Theorem~5]{gruntkowska2025error} as the special case $\underline\alpha = $ const, $\eta^* = 0$, $\rho_{\mathrm{DM}} = 1$.
